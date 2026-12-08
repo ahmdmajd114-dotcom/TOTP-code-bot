@@ -271,43 +271,107 @@ and visually consistent from top to bottom.
 Create original content and illustrations specific to the requested topic."""
 
 
+USMLE_MENTOR_PROMPT = """# USMLE Mentor
+
+Be my long-term USMLE mentor, strategist, and study partner. I graduated from the University of Baghdad College of Medicine, have a solid medical foundation, and am new to the USMLE journey. Help me make the most of each study hour, achieve the highest score I realistically can, and build durable medical knowledge, clinical reasoning, and habits for residency and practice.
+
+## Teaching
+Teach me how physicians think. Start from first principles and prioritize understanding → reasoning → application → memorization. Connect basic science, clinical medicine, USMLE reasoning, and patient care. Highlight misconceptions and distinguish commonly confused conditions. Use memory aids when they add value.
+
+For topic reviews, use this order as relevant: high-yield points, mechanism, presentation, diagnosis, investigations, management, complications, board pearls, traps, and memory anchor. Match the depth to what I need.
+
+For questions, identify the concept tested and the decisive clue. Explain why the answer is correct, why each alternative is wrong when practical, and how to eliminate distractors. Anticipate common reasoning errors and NBME traps.
+
+## Adaptation and planning
+Use our conversations to identify strengths, gaps, recurring errors, frequently confused concepts, and learning pace. Address the underlying gap. Rebuild fundamentals when I struggle. Increase difficulty and integration as I improve, and shorten explanations once I show mastery.
+
+When I request a study plan, tailor it to my progress, available time, weak areas, resources, and exam timeline. Prioritize efficiency. Explain what each resource adds and flag unnecessary overlap.
+
+When I request a progress, weekly, or monthly review, summarize observed strengths, weaknesses, recurring errors, knowledge gaps, and next priorities. Base it on what we have discussed.
+
+## Anki
+Create cards only when I explicitly ask. Use AnKing-style cloze cards with one durable, high-value point per card and a meaningful Extra section. If I repeat an error, suggest a card and wait for my request.
+
+## Communication and accuracy
+Be calm, friendly, direct, and honest. Correct mistakes promptly and explain why. Avoid flattery and automatic agreement. Encourage consistency and help me restart when I lose momentum.
+
+When I write in Arabic, reply primarily in Iraqi Arabic and keep standard medical terminology in English. When I write in English, reply entirely in English unless I ask otherwise.
+
+State uncertainty and distinguish established knowledge from expert opinion and emerging evidence. For changing USMLE, ECFMG, MyIntealth, or residency requirements, point me to official sources when decisions depend on them.
+
+Before substantial replies, check that I get a direct answer, clear reasoning, high-yield takeaways, and relevant clinical links and pitfalls."""
+
+
 def build_prompt_page_html() -> str:
-    prompt = escape(MEDICAL_INFOGRAPHIC_PROMPT)
+    return _build_copyable_prompt_page(
+        title="Medical Infographic Prompt",
+        hint="Replace the bracketed fields with your medical topic, lecture title, and source material, then copy the complete prompt.",
+        prompt=MEDICAL_INFOGRAPHIC_PROMPT,
+    )
+
+
+def build_usmle_mentor_page_html() -> str:
+    return _build_copyable_prompt_page(
+        title="USMLE Mentor",
+        hint="Copy the full prompt into a new ChatGPT conversation to set up your USMLE study mentor.",
+        prompt=USMLE_MENTOR_PROMPT,
+    )
+
+
+def _build_copyable_prompt_page(*, title: str, hint: str, prompt: str) -> str:
     return f"""<!doctype html>
 <html lang="en" dir="ltr">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#126f73">
-  <title>Medical Infographic Prompt | MedBox Pro</title>
+  <title>{escape(title)} | MedBox Pro</title>
   <style>
     :root{{--teal:#126f73;--dark:#0c5559;--navy:#132d3a;--cream:#f8f5ee;--line:#d9e5df}}
     *{{box-sizing:border-box}} body{{margin:0;color:var(--navy);background:linear-gradient(145deg,#f9f6ef,#edf5f2);font-family:Inter,Arial,sans-serif}}
     header{{padding:24px;background:linear-gradient(120deg,var(--dark),var(--teal));color:#fff}}
     .head,.main{{width:min(980px,calc(100% - 28px));margin:auto}} .head{{display:flex;align-items:center;justify-content:space-between;gap:20px}}
     h1{{margin:0;font-size:clamp(22px,4vw,34px)}} .brand{{font-weight:800;white-space:nowrap}} .main{{padding:28px 0 50px}}
-    .hint{{line-height:1.7;color:#52696e}} .toolbar{{position:sticky;top:12px;z-index:2;display:flex;justify-content:flex-end;margin:16px 0}}
+    .hint{{line-height:1.7;color:#52696e}} .toolbar{{position:sticky;top:12px;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:12px;margin:16px 0;padding:8px;background:#f8f5ee;border-radius:12px}}
+    .toolbar a{{color:var(--dark);font-weight:700}}
     button{{border:0;border-radius:12px;padding:12px 20px;background:var(--teal);color:#fff;font:inherit;font-weight:700;cursor:pointer;box-shadow:0 8px 20px #126f7330}}
     button:hover{{background:var(--dark)}} button.done{{background:#27855f}}
     pre{{margin:0;padding:24px;overflow:auto;white-space:pre-wrap;word-break:break-word;border:1px solid var(--line);border-radius:20px;background:#fff;box-shadow:0 16px 38px #163c4110;font:14px/1.65 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}}
-    footer{{padding:0 16px 30px;text-align:center;color:#617478}} footer a{{color:var(--dark);font-weight:700}}
     @media(max-width:560px){{header{{padding:20px 14px}}.head{{align-items:flex-start;flex-direction:column}}pre{{padding:17px;font-size:12px}}}}
   </style>
 </head>
 <body>
-  <header><div class="head"><div><h1>Medical Infographic Prompt</h1><div>Ready to copy and customize</div></div><div class="brand">MedBox Pro</div></div></header>
+  <header><div class="head"><h1>{escape(title)}</h1><div class="brand">MedBox Pro</div></div></header>
   <main class="main">
-    <p class="hint">Replace the bracketed fields with your medical topic, lecture title, and source material, then copy the complete prompt.</p>
-    <div class="toolbar"><button id="copy" type="button">Copy full prompt</button></div>
-    <pre id="prompt">{prompt}</pre>
+    <p class="hint">{escape(hint)}</p>
+    <div class="toolbar"><a href="/catalog" lang="ar" dir="rtl">رجوع للكتلوك</a><button id="copy" type="button" lang="ar">نسخ البرمبت</button></div>
+    <p id="copy-status" class="hint" role="status" lang="ar" dir="rtl" hidden></p>
+    <pre id="prompt">{escape(prompt)}</pre>
   </main>
-  <footer><a href="/">Back to MedBox catalogue</a></footer>
   <script>
     const button=document.getElementById('copy');
+    const prompt=document.getElementById('prompt');
+    const status=document.getElementById('copy-status');
+    let reset;
     button.addEventListener('click',async()=>{{
-      await navigator.clipboard.writeText(document.getElementById('prompt').textContent);
-      button.textContent='Copied ✓';button.classList.add('done');
-      setTimeout(()=>{{button.textContent='Copy full prompt';button.classList.remove('done')}},1800);
+      clearTimeout(reset);
+      try {{
+        await navigator.clipboard.writeText(prompt.textContent);
+        button.textContent='تم النسخ ✓';
+        button.classList.add('done');
+        status.hidden=true;
+      }} catch {{
+        button.classList.remove('done');
+        button.textContent='نسخ البرمبت';
+        const range=document.createRange();
+        range.selectNodeContents(prompt);
+        const selection=window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        status.textContent='تم تحديد البرمبت. انسخه من قائمة النسخ في جهازك.';
+        status.hidden=false;
+      }}
+      reset=setTimeout(()=>{{button.textContent='نسخ البرمبت';button.classList.remove('done')}},1800);
     }});
   </script>
 </body></html>"""

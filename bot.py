@@ -12361,6 +12361,10 @@ def start_health_server() -> None:
                 from prompt_page import build_prompt_page_html
                 body = build_prompt_page_html().encode("utf-8")
                 content_type = "text/html; charset=utf-8"
+            elif path in {"/usmle-mentor", "/usmle-mentor/"}:
+                from prompt_page import build_usmle_mentor_page_html
+                body = build_usmle_mentor_page_html().encode("utf-8")
+                content_type = "text/html; charset=utf-8"
             elif path == "/pmt/comments":
                 try:
                     comments = {
