@@ -12223,12 +12223,12 @@ def build_public_catalog_html() -> str:
             f"<b>{escape(format_public_catalog_price(plan.get('price'), plan.get('display_price')))}</b>"
             "</div>"
             for plan in plans
-        ) or "<p class=\"empty\">لا توجد باقات متاحة حالياً.</p>"
+        )
         cards_by_product_id[str(product.get("id"))] = "".join([
             "<article class=\"product-card\">",
             f"<h2>{escape(str(product.get('name') or 'منتج'))}</h2>",
             f"<p class=\"product-description\">{escape(str(product['description']))}</p>" if product.get("description") else "",
-            f"<div class=\"plans\">{plan_rows}</div>",
+            f"<div class=\"plans\">{plan_rows}</div>" if plan_rows else "",
             f"<a class=\"subscribe\" href=\"{support_href}\" target=\"_blank\" rel=\"noopener\">اشترك عبر الدعم ←</a>",
             "</article>",
         ])
@@ -12282,7 +12282,7 @@ def build_public_catalog_html() -> str:
     .brand {{ display:flex; align-items:center; gap:12px; direction:ltr; font-weight:800; font-size:26px; }}
     .mark {{ position:relative; display:grid; place-items:center; width:48px; height:48px; border-radius:15px; background:#f5f2e9; color:var(--teal); font-size:38px; line-height:1; }}
     .mark::after {{ content:''; position:absolute; width:8px; height:8px; border-radius:50%; top:8px; right:8px; background:var(--teal); }}
-    .hero {{ text-align:center; padding:55px 12px 2px; }} .hero h1 {{ margin:0; font-size:clamp(30px,5vw,52px); }} .school-welcome {{ margin:17px auto 0; color:#fff7dd; font-size:clamp(16px,2vw,20px); font-weight:bold; line-height:1.8; }} .hero p {{ max-width:590px; margin:16px auto 0; font-size:clamp(16px,2vw,19px); opacity:.94; line-height:1.9; }}
+    .hero {{ text-align:center; padding:55px 12px 2px; }} .hero h1 {{ margin:0; font-size:clamp(30px,5vw,52px); }} .hero p {{ max-width:590px; margin:16px auto 0; font-size:clamp(16px,2vw,19px); opacity:.94; line-height:1.9; }}
     main {{ padding:38px 0 58px; }} .section-title {{ text-align:center; margin:0 0 24px; font-size:25px; }} .catalog-group {{ padding-top:10px; margin-top:34px; border-top:2px solid var(--line); }} .catalog-group:first-child {{ border-top:0; margin-top:0; padding-top:0; }} .catalog-group h2 {{ margin:0 0 20px; color:var(--teal-dark); font-size:clamp(22px,3vw,29px); }}
     .grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:18px; }}
     .product-card {{ border:1px solid var(--line); border-radius:22px; background:#fff; padding:23px; box-shadow:0 12px 28px #163c4110; display:flex; flex-direction:column; }}
@@ -12290,7 +12290,7 @@ def build_public_catalog_html() -> str:
     .plan {{ display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px 0; border-bottom:1px solid #edf1ef; }}
     .plan strong,.plan span {{ display:block; }} .plan span {{ color:#65767a; font-size:13px; margin-top:5px; }} .plan b {{ direction:rtl; white-space:nowrap; color:var(--navy); font-size:17px; }} .plan small {{ font-size:12px; color:#65767a; }}
     .subscribe {{ display:block; margin-top:20px; padding:13px; border-radius:12px; background:var(--teal); color:white; text-align:center; text-decoration:none; font-weight:bold; transition:.18s; }} .subscribe:hover {{ background:var(--teal-dark); transform:translateY(-1px); }}
-    .empty {{ color:#69787b; margin:17px 0 3px; }} .no-products {{ text-align:center; background:#fff; padding:44px; border-radius:22px; border:1px solid var(--line); }}
+    .no-products {{ text-align:center; background:#fff; padding:44px; border-radius:22px; border:1px solid var(--line); }}
     footer {{ text-align:center; padding:29px 18px 36px; color:#627478; font-size:14px; }} footer a {{ display:inline-block; color:var(--teal-dark); font-weight:bold; }}
     .footer-links {{ display:flex; justify-content:center; align-items:center; flex-wrap:wrap; gap:10px 18px; margin-top:12px; }}
     .terms-button {{ border:0; padding:0; background:none; color:var(--teal-dark); font:inherit; font-weight:bold; text-decoration:underline; cursor:pointer; }}
@@ -12302,7 +12302,7 @@ def build_public_catalog_html() -> str:
   </style>
 </head>
 <body>
-  <header><div class=\"wrap\"><div class=\"brand\"><span class=\"mark\">+</span><span>MedBox <small>Pro</small></span></div><div class=\"hero\"><h1>متجر ميدبوكس</h1><div class=\"school-welcome\">نرحّب بكم بالعام الدراسي الجديد، ونتمنى لكم عاماً دراسياً مثمراً وسعيداً.</div><p>باقات مختارة للدراسة والإنتاجية. اختَر الباقة المناسبة وتواصل ويانا حتى نكمل اشتراكك.</p></div></div></header>
+  <header><div class=\"wrap\"><div class=\"brand\"><span class=\"mark\">+</span><span>MedBox <small>Pro</small></span></div><div class=\"hero\"><h1>متجر ميدبوكس</h1><p>باقات مختارة للدراسة والإنتاجية. اختَر الباقة المناسبة وتواصل ويانا حتى نكمل اشتراكك.</p></div></div></header>
   <main class=\"wrap\"><h2 class=\"section-title\">المنتجات والباقات</h2>{catalog_content}</main>
   <footer>© MedBox Pro<br>{escape(support_note)}<div class=\"footer-links\"><a href=\"{support_href}\" target=\"_blank\" rel=\"noopener\">تواصل مع الدعم</a><a class=\"terms-button\" href=\"/terms\" id=\"openTerms\">شروط الاستخدام</a></div></footer>
   <dialog id=\"termsDialog\" aria-labelledby=\"termsTitle\">
