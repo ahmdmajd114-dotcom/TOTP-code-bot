@@ -4,6 +4,11 @@ from photo_intent import PhotoIntent, is_confident_code_verification, parse_phot
 
 
 class PhotoIntentTests(unittest.TestCase):
+    def test_account_chooser_is_distinct_from_code_challenge(self):
+        result = parse_photo_intent('{"intent":"login_entry","confidence":0.99}')
+        self.assertEqual(result.intent, "login_entry")
+        self.assertFalse(is_confident_code_verification(result))
+
     def test_legacy_ambiguous_code_screen_parses_without_authorizing_totp(self):
         result = parse_photo_intent(
             '```json\n{"intent":"code_verification","confidence":0.94,'

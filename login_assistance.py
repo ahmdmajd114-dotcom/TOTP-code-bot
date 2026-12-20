@@ -27,7 +27,8 @@ CLARIFY = 'هسه يطلب رمز الإيميل، لو رمز تطبيق الم
 SCREENSHOT = 'دزلي صورة الشاشة اللي واقف عليها هسه حتى أوضحلك الخطوة المناسبة.'
 DONE = 'تمام، هنيئاً إلك 🌷'
 LOGIN_PHOTOS = {'email_code', 'authenticator_code', 'passkey', 'create_passkey',
-                'password_entry', 'login_unknown', 'code_verification'}
+                'password_entry', 'login_unknown', 'login_entry', 'code_verification'}
+SILENT_LOGIN_PHOTOS = LOGIN_PHOTOS - {'email_code', 'authenticator_code'}
 _services = None
 login_reply_authorized = ContextVar('confirmed_login_reply', default=False)
 
@@ -124,7 +125,10 @@ def recent_stage(row):
     when = datetime.fromisoformat(row['updated_at'].replace('Z', '+00:00'))
     # A confirmed challenge is short-lived; general journey state can survive
     # a longer pause without authorizing yesterday's challenge.
-    ttl = timedelta(minutes=30) if row['stage'] == 'authenticator' else timedelta(hours=24)
+    ttl = {
+        'authenticator': timedelta(minutes=30),
+        'review': timedelta(minutes=10),
+    }.get(row['stage'], timedelta(hours=24))
     return row['stage'] if datetime.now(timezone.utc) - when < ttl else None
 
 
@@ -221,6 +225,7 @@ async def handle_login(context, bm, *, text=None, photo=None, code_request=False
         return False
     if photo and photo.confidence < .82:
         signal = 'login_unknown'
+    silent_photo = bool(photo and signal in SILENT_LOGIN_PHOTOS)
     try:
         if await run_io(_services.paused):
             return True
@@ -242,9 +247,13 @@ async def handle_login(context, bm, *, text=None, photo=None, code_request=False
                 signal = 'email_code'
             elif answer in {'مصادقه', 'المصادقه', 'التطبيق', 'تطبيق'}:
                 signal = 'authenticator_code'
-        # A new ambiguous screenshot invalidates prior challenge evidence.
-        # Never infer its type from a previous authenticator step.
-        choice = decide(signal, None if photo and signal in {'login_unknown', 'code_verification'} else stage)
+        # A new screen without a verified code challenge supersedes older
+        # challenge evidence. Bare follow-ups can wait for a clear challenge.
+        if not photo and signal == 'login_unknown' and stage in {'review', 'clarify'}:
+            return True
+        if not photo and signal == 'problem' and stage == 'review':
+            return True
+        choice = Decision(stage='review') if silent_photo else decide(signal, stage)
         if not choice.stage:
             return False
         if row and bm.message_id <= row['last_message_id']:
@@ -260,6 +269,8 @@ async def handle_login(context, bm, *, text=None, photo=None, code_request=False
                 return True
         else:
             await run_io(lambda: table().insert(payload).execute())
+        if silent_photo:
+            return True
         if choice.code:
             # Fix the account used by the existing retry/permission path.
             if not await run_io(_services.select, bm.chat.id, account_id):

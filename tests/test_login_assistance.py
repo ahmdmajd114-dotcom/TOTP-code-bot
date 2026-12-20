@@ -150,6 +150,20 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
     async def test_uncertain_photo_after_authenticator_does_not_reuse_stage(self):
         await self.send('تطبيق المصادقة')
         self.assertTrue(await self.send(photo=PhotoIntent('authenticator_code', .4)))
+        self.assertTrue(await self.send('الكود'))
+        self.context.bot.send_message.assert_not_awaited()
+
+    async def test_account_chooser_and_bare_code_followup_are_silent(self):
+        self.assertTrue(await self.send(photo=PhotoIntent('login_entry', .99)))
+        self.assertTrue(await self.send('الكود'))
+        self.context.bot.send_message.assert_not_awaited()
+        self.assertTrue(await self.send(photo=PhotoIntent('email_code', .99)))
+        self.assertEqual(self.context.bot.send_message.call_args.kwargs['text'], la.EMAIL)
+
+    async def test_repeated_bare_code_requests_send_one_clarification(self):
+        self.assertTrue(await self.send('الكود'))
+        self.assertTrue(await self.send('اريد الكود'))
+        self.context.bot.send_message.assert_awaited_once()
         self.assertEqual(self.context.bot.send_message.call_args.kwargs['text'], la.CLARIFY)
 
     async def test_multiple_accounts_do_not_share_challenge_state(self):

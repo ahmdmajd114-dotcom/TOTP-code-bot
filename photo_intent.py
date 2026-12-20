@@ -8,7 +8,8 @@ from dataclasses import dataclass
 
 
 ALLOWED_PHOTO_INTENTS = {"code_verification", "payment_receipt", "other", "email_code",
-                         "authenticator_code", "passkey", "create_passkey", "password_entry", "login_unknown"}
+                         "authenticator_code", "passkey", "create_passkey", "password_entry",
+                         "login_unknown", "login_entry"}
 
 
 @dataclass(frozen=True)
@@ -50,9 +51,11 @@ CUSTOMER_PHOTO_INTENT_PROMPT = (
     "passkey عند طلب الدخول بمفتاح مرور/Face ID/Touch ID/QR لمفتاح مرور؛ "
     "create_passkey عند اقتراح إنشاء أو حفظ مفتاح مرور جديد؛ "
     "password_entry عند حقل كلمة المرور؛ login_unknown عند شاشة دخول/تحقق غير واضحة. "
+    "login_entry لشاشة الترحيب أو اختيار حساب محفوظ أو Log in or sign up أو Continue with Apple أو Skip "
+    "إذا لم تظهر مطالبة فعلية برمز. لا تستنتج مطالبة برمز من التعليق على الصورة أو من زر تسجيل الدخول. "
     "وجود Continue with password تحت شاشة البريد لا يجعلها authenticator_code. "
     "payment_receipt لوصل دفع/تحويل مع مبلغ أو نجاح. غير ذلك other. "
     "وجود ستة أرقام وحده لا يحدد نوع الكود. أخرج JSON فقط: "
-    '{"intent":"email_code|authenticator_code|passkey|create_passkey|password_entry|login_unknown|payment_receipt|other",'
+    '{"intent":"email_code|authenticator_code|passkey|create_passkey|password_entry|login_unknown|login_entry|payment_receipt|other",'
     '"confidence":0.0,"description":"وصف عربي قصير دون نسخ كلمات مرور أو رموز"}'
 )
