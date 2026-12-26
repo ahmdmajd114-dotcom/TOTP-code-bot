@@ -129,6 +129,8 @@ class CustomerIntakeTests(unittest.IsolatedAsyncioTestCase):
                 from_user=SimpleNamespace(id=1),message_id=10,business_connection_id='business',photo=None,voice=None,
                 text='كود' if fast else 'مرحبا سؤال',caption=None)
             update=SimpleNamespace(business_message=bm,edited_business_message=None)
+            import codero_manager
+            ns['codero_manager'] = codero_manager
             await ns['on_business_message'](update,SimpleNamespace())
             if not fast:
                 ns['_ready_customer_texts'][(1,10)]=bm.text

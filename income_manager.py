@@ -7,6 +7,7 @@ from datetime import datetime
 
 from financial_ledger import FinanceError, ledger, money, now_iso, parse_wallets, transaction_date
 from financial_ledger import BAGHDAD
+from codero_manager import amounts as codero_amounts, apply_to_income, pending_code, remove_from_income, validate_income
 from finance_ui import services, draft, navigate, display, customer_text, commit_card, suspend_finance_inputs, selected_wallet
 
 
@@ -20,6 +21,8 @@ def allocation(state):
 def income_payload(state):
     difference = allocation(state)
     decision = state.get('difference')
+    if state.get('codero_code'):
+        validate_income(state)
     if state.get('kind')!='credit_deposit' and difference and decision not in ({'credit', 'price'} if difference > 0 else {'debt', 'discount', 'fee'}):
         raise FinanceError('حدد مصير الفرق قبل التثبيت.')
     payload = {key: deepcopy(state[key]) for key in ('customer_id', 'customer_name', 'customer_username', 'product', 'product_id', 'plan_id', 'plan_name', 'plan_duration', 'business_connection_id', 'proof_id', 'source', 'reference_id') if key in state}
@@ -49,6 +52,9 @@ def income_payload(state):
         else:
             payload['sales'] += difference
             payload['discount'] = -difference
+    if state.get('codero_code'):
+        original = state['codero_price']
+        payload.update(codero_code=state['codero_code'], quoted_sales=original, discount=codero_amounts(original)[0])
     if state.get('subscription') and payload.get('sales', 0) > 0:
         payload['subscription'] = deepcopy(state['subscription'])
     return payload
@@ -74,6 +80,7 @@ def _products():
 
 
 def _choose_product(state, product):
+    remove_from_income(state)
     state.update(product=product['name'], product_id=str(product['id']), difference=None, sales=0,plan_id=None,plan_name=None,subscription=None)
     plans = [p for p in services().plans(str(product['id'])) if p.get('is_active')]
     if len(plans) == 1:
@@ -83,6 +90,7 @@ def _choose_product(state, product):
 
 
 def _choose_plan(state, plan):
+    remove_from_income(state)
     state.update(plan_id=str(plan['id']), plan_name=plan['name'], plan_duration=plan.get('duration'), sales=money(plan['price']), difference=None)
     state['subscription'] = {'plan_id': str(plan['id']), 'plan_name': plan['name'], 'plan_duration': plan.get('duration')}
     navigate(state, 'wallet' if not state.get('payments') else 'summary')
@@ -150,6 +158,22 @@ async def render_income(state, context, query=None):
                 f"استخدام رصيد سابق: {state.get('credit_used',0):,}\n"
                 f"تاريخ الاستلام: {datetime.fromisoformat(state['occurred_at']).astimezone(BAGHDAD).strftime('%Y-%m-%d %H:%M')}")
         difference = allocation(state)
+        if state.get('codero_code'):
+            original = state['codero_price']
+            discount, payable, commission = codero_amounts(original)
+            text += (f"\nكوديرو {state['codero_code']}\nقبل الخصم {original:,} · الخصم {discount:,}"
+                     f"\nالمطلوب {payable:,} · العمولة {commission:,} د.ع")
+            if difference:
+                text += f"\nالمقبوض يختلف بـ{difference:+,}. أدخل المبلغ المستلم فعلياً."
+            rows = [[('✅ تثبيت العملية','commit')]] if not difference else []
+            rows += [[('✏️ تعديل المقبوض','editamount'), ('توزيع على محافظ','split')],
+                     [('تاريخ الاستلام','date'), ('إزالة كوديرو','coderoclear')],
+                     [('◀️ رجوع','back'), ('إلغاء','cancel')]]
+            await display(context, state, text[:4000], rows, query)
+            return
+        if state['kind'] == 'sale' and state.get('sales') and state.get('customer_id') and not state.get('correction_of'):
+            if await run_io(lambda: pending_code(state['customer_id'])):
+                rows.append([('🏷 تطبيق خصم كوديرو','coderoapply')])
         if state['kind'] != 'credit_deposit' and difference:
             text += f"\nالفرق: {difference:+,}"
             if not state.get('difference'):
@@ -175,6 +199,10 @@ async def render_income(state, context, query=None):
 async def handle_income_action(state, action, context, query):
     if action == 'commit':
         await commit_card(state, income_payload(state), context, query)
+    elif action == 'coderoapply':
+        await run_io(lambda: apply_to_income(state))
+    elif action == 'coderoclear':
+        remove_from_income(state)
     elif action == 'general':
         state.update(customer_id=None, customer_name='عام', kind='sale'); navigate(state, 'free')
     elif action in {'purchase', 'repay', 'mixed', 'deposit'}:

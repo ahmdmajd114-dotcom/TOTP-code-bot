@@ -1,0 +1,332 @@
+"""Codero enrollment, customer referrals, and owner-reviewed payouts."""
+from dataclasses import dataclass
+import logging
+import re
+
+from financial_ledger import FinanceError, ledger, money
+from runtime_scheduler import run_io
+
+
+logger = logging.getLogger(__name__)
+CODE = re.compile(r"[a-z0-9_]{1,60}_medbox\.codero", re.IGNORECASE | re.ASCII)
+SUFFIX = "_medbox.codero"
+STATUSES = {"pending": "بانتظار المراجعة", "processing": "قيد التحويل",
+            "paid": "تم التحويل", "cancelled": "ملغي", "reversed": "تم التراجع"}
+
+
+@dataclass
+class CoderoServices:
+    owner: int
+    products: object
+    plans: object
+    support_url: str
+    catalog_url: str
+    channel_url: str
+
+
+_services = None
+
+
+def configure_codero(config):
+    global _services
+    _services = config
+
+
+def _rpc(name, **params):
+    current = ledger()
+    return current.client.rpc("codero_" + name, {"p_owner": _services.owner, **params}).execute().data
+
+
+def _rows(table):
+    return ledger().client.table("codero_" + table).select("*").eq("owner_id", _services.owner)
+
+
+def _member(user_id):
+    rows = _rows("members").eq("user_id", user_id).limit(1).execute().data
+    return rows[0] if rows else None
+
+
+def pending_code(customer_id):
+    if _services is None or customer_id is None:
+        return None
+    try:
+        return _rpc("quote", p_customer=customer_id)
+    except Exception as exc:
+        if getattr(exc, "code", None) == "PGRST202":
+            return None
+        raise FinanceError("تعذر التحقق من كوديرو. أعد فتح البطاقة بعد قليل.") from exc
+
+
+def amounts(price):
+    price = money(price)
+    discount = price // 5
+    payable = price - discount
+    return discount, payable, payable // 5
+
+
+def apply_to_income(state):
+    if state.get("kind") != "sale" or state.get("correction_of") or not state.get("sales"):
+        raise FinanceError("اختَر منتجاً وسعره أولاً حتى تستخدم كوديرو.")
+    if state.get("credit_used") or state.get("settlements"):
+        raise FinanceError("عملية كوديرو تحتاج دفعة كاملة مستقلة عن الدين والرصيد.")
+    code = pending_code(state.get("customer_id"))
+    if not code:
+        raise FinanceError("ماكو كود كوديرو فعّال ومثبت لهذا الزبون، أو سبق أن استخدمه.")
+    price = money(state["sales"])
+    discount, payable, _ = amounts(price)
+    if discount <= 0:
+        raise FinanceError("المبلغ أقل من الحد اللازم لاحتساب الخصم بالدينار.")
+    state.update(codero_code=code, codero_price=price, sales=payable, difference=None)
+
+
+def remove_from_income(state):
+    if state.pop("codero_code", None):
+        state.update(sales=state.pop("codero_price"), difference=None)
+
+
+def validate_income(state):
+    if (state.get("kind") != "sale" or state.get("credit_used") or state.get("settlements")
+            or state.get("difference") or state.get("correction_of")
+            or sum(p["amount"] for p in state.get("payments", [])) != amounts(state["codero_price"])[1]):
+        raise FinanceError("قبض كوديرو يحتاج كامل السعر المخفّض من الخزائن، بدفعة واحدة وبدون دين أو رصيد.")
+
+
+def _button(label, action):
+    from telegram import InlineKeyboardButton
+    return InlineKeyboardButton(label, callback_data="codero:" + action)
+
+
+def _url(label, url):
+    from telegram import InlineKeyboardButton
+    return InlineKeyboardButton(label, url=url)
+
+
+def _markup(rows):
+    from telegram import InlineKeyboardMarkup
+    return InlineKeyboardMarkup(rows)
+
+
+def _home():
+    return _markup([[_button("كوديرو | Codero", "home")]])
+
+
+def _products():
+    return [p for p in _services.products() if p.get("is_active")]
+
+
+def _plan_label(plan, discounted):
+    price = money(plan["price"])
+    if discounted:
+        _, payable, _ = amounts(price)
+        return f"{plan['name']} — {price:,} ← {payable:,} د.ع"
+    return f"{plan['name']} — {price:,} د.ع"
+
+
+async def _show_products(message, discounted=False, *, heading=""):
+    products = await run_io(_products)
+    prefix = "offer" if discounted else "product"
+    prompt = "اختَر منتج حتى تشوف الباقات والأسعار." if products else "المنتجات ما ظهرت حالياً. جرّب بعد شوي."
+    await message.reply_text(
+        f"{heading}\n\n{prompt}" if heading else prompt,
+        reply_markup=_markup([[_button(p["name"], f"{prefix}:{p['id']}")] for p in products]
+                             + [[_button("رجوع", "home")]]),
+    )
+
+
+async def customer_start(message, context, user_id):
+    payload = context.args[0] if context.args else ""
+    if payload.startswith("ref_"):
+        code = payload.removeprefix("ref_") + SUFFIX
+        if CODE.fullmatch(code):
+            await customer_code(message, user_id, code, business=False)
+            return
+    await message.reply_text("هلا بيك في ميدبوكس 🌿", reply_markup=_home())
+
+
+def _business_offers():
+    products = {str(p["id"]): p["name"] for p in _products()}
+    plans = (ledger().client.table("catalog_plans").select("product_id,name,price")
+             .eq("is_active", True).order("price").limit(120).execute().data)
+    lines = [f"{products[str(p['product_id'])]} · {_plan_label(p, True)}" for p in plans
+             if str(p["product_id"]) in products]
+    return "\n".join(lines[:12])[:2400]
+
+
+async def customer_code(message, user_id, text, *, business):
+    if not _services or not CODE.fullmatch(text.strip()):
+        return False
+    try:
+        status = await run_io(lambda: _rpc("claim", p_user=user_id, p_code=text.strip().lower()))
+        heading = {
+            "ok": "تم تثبيت كود كوديرو. خصمك ٢٠٪ على عملية شراء واحدة عند الدفع الكامل.",
+            "used": "سبق استخدمت خصم كوديرو.",
+            "locked": "عندك كود كوديرو مثبت بالفعل.",
+            "self": "كودك مخصص للناس اللي تحيلهم.",
+            "invalid": "ما لكيت كود كوديرو فعّال بهالاسم.",
+        }[status]
+        if status not in {"ok", "locked"}:
+            await message.reply_text(heading)
+        elif business:
+            code = await run_io(lambda: pending_code(user_id))
+            bot = await message.get_bot().get_me()
+            url = f"https://t.me/{bot.username}?start=ref_{code.removesuffix(SUFFIX)}" if code else _services.catalog_url
+            prices = await run_io(_business_offers) if code else ""
+            await message.reply_text(heading + ("\n\n" + prices if prices else ""),
+                reply_markup=_markup([[_url("كل المنتجات والباقات", url)]]))
+        else:
+            await _show_products(message, True, heading=heading)
+    except Exception:
+        logger.exception("Could not process a Codero referral")
+        await message.reply_text("تعذر عرض كوديرو حالياً. جرّب بعد شوي.")
+    return True
+
+
+def _payout(user_id, action, payout_id=None, amount=None, key=None):
+    ledger().require_active()
+    return _rpc("payout", p_user=user_id, p_action=action, p_id=payout_id, p_amount=amount, p_key=key)
+
+
+async def _show_payout(message, request, *, owner):
+    number, status = request["id"], request["status"]
+    title = f"طلب سحب كوديرو #{number}\nالمبلغ {request['amount']:,} د.ع\n{STATUSES[status]}"
+    rows = []
+    if owner:
+        title += f"\nالمشارك {request['member_id']}"
+        if status == "pending":
+            rows.append([_button("بدء التحويل", f"begin:{number}"), _button("رفض الطلب", f"cancelowner:{number}")])
+        elif status == "processing":
+            title += "\nشيّك كشف الماستر إذا انقطع الاتصال أو سبق حاولت التحويل. أكّد بعد ما ينجح التحويل."
+            rows.append([_button("حوّلت وأثبتها", f"confirm:{number}"), _button("رفض بعد التحقق", f"rejectcheck:{number}")])
+    else:
+        if status == "pending":
+            rows.append([_button("إلغاء طلب السحب", f"cancel:{number}")])
+        if status in {"pending", "processing"}:
+            title += "\nتواصل ويا الدعم وأرسل رقم الطلب ورقم بطاقة الماستر للاستلام فقط."
+            rows.append([_url("أرسل بيانات الاستلام للدعم", _services.support_url)])
+        rows.append([_button("كوديرو", "home")])
+    await message.reply_text(title, reply_markup=_markup(rows) if rows else None)
+
+
+async def owner_panel(update, context):
+    if (not _services or update.effective_user.id != _services.owner
+            or update.effective_chat.type != "private"):
+        return
+    try:
+        payouts, members = await run_io(lambda: (
+            _rows("payouts").in_("status", ["pending", "processing"]).order("id").limit(25).execute().data,
+            _rows("members").order("joined_at", desc=True).limit(25).execute().data,
+        ))
+    except Exception:
+        logger.exception("Could not read Codero owner panel")
+        await update.message.reply_text("تعذر فتح كوديرو. تأكد من تثبيت ملف SQL بالمشروع.")
+        return
+    public_bot = await context.bot.get_me()
+    text = f"كوديرو — الإدارة\nرابط زر المنشور\nhttps://t.me/{public_bot.username}?start=codero\n\nآخر المسجلين\n" + (
+        "\n".join(f"{m['user_id']} · {m['code']}" for m in members) or "ماكو بعد")
+    text += "\n\nطلبات السحب المفتوحة"
+    rows = [[_button(f"#{p['id']} · {p['amount']:,} د.ع · {STATUSES[p['status']]}", f"owner:{p['id']}")] for p in payouts]
+    rows.append([_button("معاينة واجهة الزبون", "home")])
+    await update.message.reply_text(text, reply_markup=_markup(rows))
+
+
+async def _handle_callback(query, context):
+    message = query.message
+    user = query.from_user
+    action, _, argument = query.data.removeprefix("codero:").partition(":")
+    if action == "home":
+        member = await run_io(lambda: _member(user.id))
+        if member:
+            rows = [[_button("كودي ورابطي", "share"), _button("رصيدي", "balance")],
+                    [_button("شوف المنتجات", "products")]]
+        else:
+            rows = [[_button("أوافق وانضم", "join"), _button("شوف المنتجات", "products")]]
+        await message.reply_text(
+            "كوديرو من MedBox\nشارك كودك أو رابطك. كل زبون يحصل على خصم ٢٠٪ مرة وحدة عند الدفع الكامل. "
+            "إلك ٢٠٪ من اللي يدفعه بعد الخصم، وتنضاف بعد تثبيت القبض. السحب على الماستر يبدأ من ٥,٠٠٠ د.ع.\n"
+            "نشر القناة والتوصية بالمتجر اختياري.",
+            reply_markup=_markup(rows),
+        )
+    elif action in {"join", "share"}:
+        member = await run_io(lambda: _rpc("join", p_user=user.id, p_username=user.username)) if action == "join" else await run_io(lambda: _member(user.id))
+        if not member or not member["active"]:
+            await message.reply_text("كودك مو فعّال حالياً.", reply_markup=_home())
+            return
+        bot = await context.bot.get_me()
+        code = member["code"]
+        link = f"https://t.me/{bot.username}?start=ref_{code.removesuffix(SUFFIX)}"
+        buttons = [[_url("الكتلوك", _services.catalog_url)], [_button("رجوع", "home")]]
+        if _services.channel_url:
+            buttons[0].append(_url("قناة MedBox", _services.channel_url))
+        await message.reply_text(f"كودك\n{code}\n\nرابط المشاركة\n{link}\n\n"
+            f"نص جاهز للمشاركة\nخصم ٢٠٪ على مشتريات MedBox مرة وحدة بكودي {code}\n{link}",
+            reply_markup=_markup(buttons), disable_web_page_preview=True)
+    elif action == "products":
+        await _show_products(message)
+    elif action in {"product", "offer"}:
+        discounted = action == "offer" and bool(await run_io(lambda: pending_code(user.id)))
+        def product_plans():
+            product = next((item for item in _products() if str(item["id"]) == argument), None)
+            return product, [p for p in _services.plans(argument) if p.get("is_active")] if product else []
+        product, plans = await run_io(product_plans)
+        if not product or not plans:
+            await message.reply_text("ماكو باقات بأسعار محددة لهذا المنتج حالياً.", reply_markup=_home())
+            return
+        buttons = [[_url("أطلب من الدعم", _services.support_url)], [_button("رجوع", "offers" if discounted else "products")]]
+        await message.reply_text(product["name"] + "\n\n" + "\n".join(_plan_label(p, discounted) for p in plans),
+                                 reply_markup=_markup(buttons))
+    elif action == "offers":
+        await _show_products(message, bool(await run_io(lambda: pending_code(user.id))))
+    elif action == "balance":
+        balance = await run_io(lambda: _rpc("balance", p_user=user.id))
+        current = await run_io(lambda: _rows("payouts").eq("member_id", user.id).in_("status", ["pending", "processing"]).limit(1).execute().data)
+        if current:
+            await _show_payout(message, current[0], owner=False)
+        rows = [[_button("اسحب الرصيد المتاح", "withdraw")]] if balance >= 5000 and not current else []
+        await message.reply_text(f"رصيدك المتاح {balance:,} د.ع\nأقل مبلغ للسحب ٥,٠٠٠ د.ع.",
+                                 reply_markup=_markup(rows + [[_button("رجوع", "home")]]))
+    elif action == "withdraw":
+        balance = await run_io(lambda: _rpc("balance", p_user=user.id))
+        if balance < 5000:
+            await message.reply_text("رصيدك المتاح أقل من ٥,٠٠٠ د.ع.", reply_markup=_home())
+            return
+        await message.reply_text(f"تريد تحجز {balance:,} د.ع للسحب على الماستر؟",
+            reply_markup=_markup([[_button("تأكيد طلب السحب", f"request:{balance}"), _button("رجوع", "balance")]]))
+    elif action in {"request", "cancel"}:
+        request = await run_io(lambda: _payout(user.id, action, int(argument) if action == "cancel" else None,
+                                                           int(argument) if action == "request" else None, message.message_id))
+        if request:
+            await _show_payout(message, request, owner=False)
+        else:
+            await message.reply_text("تعذر حجز المبلغ. راجع رصيدك وطلباتك الحالية.", reply_markup=_home())
+    elif action in {"owner", "begin", "confirm", "pay", "rejectcheck", "reject", "cancelowner"} and user.id == _services.owner:
+        payout_id = int(argument)
+        if action in {"confirm", "rejectcheck"}:
+            text, label, next_action = (
+                ("تأكد أن الحوالة وصلت فعلاً قبل تثبيت خصم الماستر.", "أكّد التحويل", "pay")
+                if action == "confirm" else
+                ("تأكد أن الحوالة ما انرسلت قبل تحرير المبلغ.", "حرّر المبلغ", "reject")
+            )
+            await message.reply_text(text, reply_markup=_markup([[_button(label, f"{next_action}:{payout_id}"),
+                                                               _button("رجوع", f"owner:{payout_id}")]]))
+            return
+        request = await run_io(lambda: _payout(user.id, action, payout_id))
+        if request:
+            await _show_payout(message, request, owner=True)
+
+
+async def handle_codero_callback(update, context):
+    query = update.callback_query
+    await query.answer()
+    if not _services or query.message.chat.type != "private" or query.message.chat.id != query.from_user.id:
+        return
+    try:
+        await _handle_callback(query, context)
+    except FinanceError as exc:
+        await query.message.reply_text(str(exc))
+    except Exception:
+        logger.exception("Codero action failed")
+        await query.message.reply_text("تعذر إكمال الخطوة حالياً. افتح كوديرو وراجع الحالة قبل إعادة المحاولة.")
+
+
+async def handle_codero_text(update, context):
+    await customer_code(update.message, update.effective_user.id, update.message.text, business=False)

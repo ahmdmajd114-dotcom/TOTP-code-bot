@@ -25,6 +25,7 @@ import base64
 import asyncio
 from catalog_read_cache import catalog_read
 from performance_diagnostics import configure_performance, show_performance
+import codero_manager
 import logging
 import json
 from html import escape
@@ -245,7 +246,10 @@ CATALOG_SUPPORT_URL = os.environ.get(
 # الحساب الاحتياطي. يبقى فارغاً إلى أن يضع الأونر اسمه في Render، حتى لا
 # نرسل دعوات خاطئة إلى بوت غير مقصود.
 CONTINUITY_BOT_USERNAME = os.environ.get("CONTINUITY_BOT_USERNAME", "").strip().lstrip("@")
-CONTINUITY_INVITE_DELAY_MINUTES = int(os.environ.get("CONTINUITY_INVITE_DELAY_MINUTES", "5"))
+CONTINUITY_INVITE_DELAY_MINUTES = 30
+CONTINUITY_INVITE_SCHEDULED_NOTICE = (
+    f"\nتم حجز دعوة كوديرو بعد {CONTINUITY_INVITE_DELAY_MINUTES} دقيقة."
+)
 SUPABASE_URL = os.environ["SUPABASE_URL"]
 SUPABASE_KEY = os.environ["SUPABASE_KEY"]
 GROQ_API_KEYS = [
@@ -2263,7 +2267,7 @@ async def process_campaign_queue(context: ContextTypes.DEFAULT_TYPE) -> None:
         is_continuity_invite = campaign["message_text"].strip() == CONTINUITY_INVITE_TEXT
         await send_personal_message(
             recipient_chat_id, campaign["message_text"],
-            button_text="🎁 دخول بوت الهدايا والمكافآت" if is_continuity_invite else None,
+            button_text="افتح بوت MedBox" if is_continuity_invite else None,
             button_url=continuity_bot_url() if is_continuity_invite else None,
         )
     except Exception as exc:
@@ -2699,7 +2703,7 @@ def continuity_bot_url() -> str | None:
     """رابط Start صالح فقط بعد ضبط اسم بوت الاستمرارية في Render."""
     if not CONTINUITY_BOT_USERNAME:
         return None
-    return f"https://t.me/{CONTINUITY_BOT_USERNAME}?start=medbox_rewards"
+    return f"https://t.me/{CONTINUITY_BOT_USERNAME}?start=codero"
 
 
 def continuity_invite_keyboard() -> InlineKeyboardMarkup | None:
@@ -2707,7 +2711,7 @@ def continuity_invite_keyboard() -> InlineKeyboardMarkup | None:
     if not url:
         return None
     return InlineKeyboardMarkup([[
-        InlineKeyboardButton("🎁 دخول بوت الهدايا والمكافآت", url=url),
+        InlineKeyboardButton("انضم إلى كوديرو", url=url),
     ]])
 
 
@@ -2762,11 +2766,7 @@ def get_continuity_bot_stats() -> str:
 CONTINUITY_INVITE_TEXT = (
     "حتى تحصل على هدايا ومكافآت متجرنا مستقبلاً اضغط الزر أدناه."
 )
-CONTINUITY_WELCOME_TEXT = (
-    "أهلاً وسهلاً 🌟\n\n"
-    "تم تسجيلك ضمن قائمة ميدبوكس للهدايا والمكافآت المستقبلية. "
-    "عند توفر شيء جديد راح نبلغك هنا."
-)
+CONTINUITY_DELIVERY_INVITE_TEXT = "تحب تشوف خصومات المتجر وفرصة العمولة؟ تعرّف على كوديرو من MedBox."
 
 
 def schedule_continuity_invite(chat_id: int, connection_id: str | None) -> bool:
@@ -2821,7 +2821,7 @@ async def deliver_due_continuity_invites(context: ContextTypes.DEFAULT_TYPE) -> 
             continue
         try:
             await send_business_message_with_current_fallback(
-                context, int(chat_id), CONTINUITY_INVITE_TEXT, str(connection_id),
+                context, int(chat_id), CONTINUITY_DELIVERY_INVITE_TEXT, str(connection_id),
                 continuity_invite_keyboard(),
             )
             (await run_io(lambda: supabase.table("continuity_bot_invites").update({
@@ -7440,7 +7440,7 @@ async def add_private_account(
                 if scheduled else "⚠️ انحفظت المدة، لكن تعذر حجز رسالة المتابعة."
             )
             if invite_scheduled:
-                schedule_text += "\n🎁 تم حجز دعوة بوت المكافآت."
+                schedule_text += CONTINUITY_INVITE_SCHEDULED_NOTICE
             await context.bot.send_message(
                 chat_id=OWNER_USER_ID,
                 text=(base_text
@@ -7777,7 +7777,7 @@ async def handle_owner_command(update: Update, context: ContextTypes.DEFAULT_TYP
                 end = datetime.now(timezone(timedelta(hours=3))) + timedelta(days=activated["duration_days"])
                 schedule_text = "✅ تم حجز رسالة المتابعة." if scheduled else "⚠️ انحفظت المدة، لكن تعذر حجز رسالة المتابعة."
                 if invite_scheduled:
-                    schedule_text += "\n🎁 تم حجز دعوة بوت المكافآت بعد 30 دقيقة."
+                    schedule_text += CONTINUITY_INVITE_SCHEDULED_NOTICE
                 await context.bot.send_message(
                     chat_id=OWNER_USER_ID,
                     text=(f"✅ تم ربط هذا الزبون بالحساب ({label or link_code}).{sheet_note}\n"
@@ -8783,7 +8783,7 @@ async def handle_link_debt_callback(update: Update, context: ContextTypes.DEFAUL
         end = datetime.now(timezone(timedelta(hours=3))) + timedelta(days=activated["duration_days"])
         schedule_text = "✅ تم حجز رسالة المتابعة." if scheduled else "⚠️ انحفظت المدة، لكن تعذر حجز رسالة المتابعة."
         if invite_scheduled:
-            schedule_text += "\n🎁 تم حجز دعوة بوت المكافآت بعد 30 دقيقة."
+            schedule_text += CONTINUITY_INVITE_SCHEDULED_NOTICE
         await query.edit_message_text(
             f"✅ تم تفعيل الاشتراك الجديد لمدة {activated['duration_days']} يوم.\n"
             f"ينتهي: {end.strftime('%Y-%m-%d %H:%M')}\n{schedule_text}"
@@ -8876,7 +8876,7 @@ async def handle_link_account_relationship_callback(update: Update, context: Con
         end = datetime.now(timezone(timedelta(hours=3))) + timedelta(days=activated["duration_days"])
         schedule_text = "✅ تم حجز رسالة المتابعة." if scheduled else "⚠️ انحفظت المدة، لكن تعذر حجز رسالة المتابعة."
         if invite_scheduled:
-            schedule_text += "\n🎁 تم حجز دعوة بوت المكافآت بعد 5 دقائق."
+            schedule_text += CONTINUITY_INVITE_SCHEDULED_NOTICE
         account_text = "استبدال الحساب السابق" if choice == "replace" else "حساب إضافي محفوظ"
         await query.edit_message_text(
             f"✅ تم {account_text} وتفعيل الاشتراك الجديد لمدة {activated['duration_days']} يوم.\n"
@@ -8938,7 +8938,7 @@ async def handle_link_compensation_duration_input(update: Update, context: Conte
     end = datetime.now(timezone(timedelta(hours=3))) + timedelta(days=duration_days)
     schedule_text = "✅ تم حجز رسالة المتابعة." if scheduled else "⚠️ انحفظت المدة، لكن تعذر حجز رسالة المتابعة."
     if invite_scheduled:
-        schedule_text += "\n🎁 تم حجز دعوة بوت المكافآت بعد 30 دقيقة."
+        schedule_text += CONTINUITY_INVITE_SCHEDULED_NOTICE
     await message.reply_text(
         f"✅ تم {'إنشاء' if created_new else 'تعديل'} تنبيه التعويض لمدة {duration_days} يوم من وقت تسليم الحساب.\n"
         f"ينتهي: {end.strftime('%Y-%m-%d %H:%M')}\n{schedule_text}"
@@ -10852,8 +10852,12 @@ async def on_instagram_manager_private_message(update: Update, context: ContextT
 
 
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Start للأونر، وللزبون الذي يختار الانضمام لبوت الاستمرارية."""
+    """Open the owner menu or the customer’s campaign menu."""
     if update.effective_user is None:
+        return
+    if (update.effective_user.id == OWNER_USER_ID and update.effective_chat
+            and update.effective_chat.type == "private" and context.args == ["codero"]):
+        await codero_manager.customer_start(update.message, context, update.effective_user.id)
         return
     if (
         update.effective_user.id != OWNER_USER_ID
@@ -10875,7 +10879,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             logger.exception("Failed to save continuity bot contact %s", chat_id)
             await update.message.reply_text("⚠️ تعذر حفظ التسجيل حالياً، حاول مرة ثانية بعد قليل.")
             return
-        await update.message.reply_text(CONTINUITY_WELCOME_TEXT)
+        await codero_manager.customer_start(update.message, context, update.effective_user.id)
         return
     if is_instagram_manager(update.effective_user.id):
         await update.message.reply_text("جاهز. من هنا تسجل مبيعات الإنستغرام فقط:", reply_markup=INSTAGRAM_MANAGER_KEYBOARD)
@@ -11652,6 +11656,11 @@ async def on_business_message(update: Update, context: ContextTypes.DEFAULT_TYPE
         # هذه المحادثة مخصصة للحماية فقط: لا FAQ ولا رد تلقائي ولا أرشفة
         # ولا فحص صور أو تحويلات أو إرسال إشعارات المتجر.
         return
+
+    if not is_edited_message and not is_from_owner and sender_id == chat_id and bm.text:
+        if await codero_manager.customer_code(bm, chat_id, bm.text, business=True):
+            cancel_pending_customer_text_batch(chat_id)
+            return
 
     # صورة جاية من الزبون: الرؤية تميز شاشة طلب الكود عن وصل الدفع قبل
     # اختيار الإجراء. إصدار الكود يبقى محمياً بالربط والاشتراك والعداد.
@@ -12522,6 +12531,12 @@ def main() -> None:
         notify=notify_financial_operation,
         instagram=project_financial_instagram,
     ))
+    codero_manager.configure_codero(codero_manager.CoderoServices(
+        owner=OWNER_USER_ID, products=get_catalog_products, plans=get_catalog_plans,
+        support_url=CATALOG_SUPPORT_URL,
+        catalog_url=os.environ.get("CODERO_CATALOG_URL", "https://totp-code-bot.onrender.com/catalog"),
+        channel_url=os.environ.get("CODERO_CHANNEL_URL", "https://t.me/+M8XsrznhCNJkNTA6"),
+    ))
     configure_financial_debts(active=finance_active, records=financial_debt_records, post=post_debt, repay=financial_repay)
     configure_login(LoginServices(client=supabase,owner_id=OWNER_USER_ID,
         accounts=get_customer_totp_accounts,selected=get_selected_totp_account,select=remember_selected_totp_account,
@@ -12647,6 +12662,13 @@ def main() -> None:
 
     # أمر /start — يرسل لوحة المفاتيح الثابتة (مصروف/دخل/إضافة حساب)
     app.add_handler(CommandHandler("start", cmd_start))
+    app.add_handler(CommandHandler("codero", codero_manager.owner_panel))
+    app.add_handler(CallbackQueryHandler(codero_manager.handle_codero_callback, pattern=r"^codero:"))
+    app.add_handler(MessageHandler(
+        filters.ChatType.PRIVATE & filters.Regex(re.compile(r"^\s*" + codero_manager.CODE.pattern + r"\s*$", codero_manager.CODE.flags))
+        & ~filters.COMMAND,
+        codero_manager.handle_codero_text,
+    ))
 
     # أمر /income لعرض تقرير الدخل — بمحادثتك الخاصة مع البوت
     # (تيليجرام يشترط أوامر بحروف إنكليزية بس، ما يقبل حروف عربية بأسماء الأوامر)

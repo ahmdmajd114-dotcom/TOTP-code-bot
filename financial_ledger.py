@@ -139,6 +139,10 @@ class Ledger:
                 'Debt has repayments; reverse them first':'هذا الدين عليه تسديدات لاحقة. تراجع عن التسديدات المرتبطة أولاً، ثم عن الدين.',
                 'Operation already has a refund or reversal':'هذه العملية مرتبطة باسترجاع أو تراجع سابق. افتح الحركة التابعة وراجعها أولاً.',
                 'Debt balance changed':'متبقي الدين تغيّر؛ أعد اختياره وراجع مبلغ التسديد.',
+                'Codero referral is invalid or already used':'كود كوديرو تغيّر أو الزبون استخدمه سابقاً. راجع البطاقة.',
+                'Invalid Codero payment':'عملية كوديرو تحتاج تثبيت كامل السعر المخفّض بدون دين أو رصيد.',
+                'Codero commission already reserved or paid':'العمولة محجوزة أو مسحوبة. استخدم استرجاعاً مرتبطاً بالعملية حتى يبقى حق المشارك.',
+                'Use a separate reversal for a Codero':'تراجع عن حركة كوديرو من تفاصيلها قبل تسجيل بديل.',
                 'Insufficient customer credit':'رصيد الزبون لا يغطي المبلغ المحدد؛ راجع التوزيع.',
             }
             for marker,message in messages.items():

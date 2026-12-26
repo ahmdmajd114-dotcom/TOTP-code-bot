@@ -135,10 +135,18 @@ async def handle_report_menu(data,query,context):
         # Keep wallet effects visible even when a long free-text description
         # requires truncating the Telegram card.
         text=text.replace('\nالزبون:', '\n'+operation_wallet_text(r,entries)+'\nالزبون:',1)
+        codero = p.get('codero_code')
+        codero_payout = p.get('codero_payout_id')
+        if codero:
+            text += (f"\nكوديرو {codero}\nقبل الخصم {p['quoted_sales']:,} · الخصم {p['discount']:,}"
+                     f"\nالعمولة {r['cash_in'] // 5:,} د.ع")
+        if codero_payout:
+            text += f"\nسحب كوديرو #{codero_payout} · التراجع بعد رجوع مبلغ التحويل فعلياً."
         buttons=[]
         if not r['historical'] and r['kind']!='reversal':
             buttons.append([('إلغاء مالي مرتبط','finance_reverse_'+oid)])
-            if r['kind'] in {'sale','expense'}:buttons.append([('تصحيح بعملية بديلة','finance_correct_'+oid)])
+            if r['kind'] in {'sale','expense'} and not (codero or codero_payout):
+                buttons.append([('تصحيح بعملية بديلة','finance_correct_'+oid)])
         if r['kind']=='sale' and not r['historical']:buttons.append([('استرجاع جزئي أو كامل','finance_refund_'+oid)])
         await query.message.reply_text(text[:4000],reply_markup=menu_keyboard(buttons,back=context.user_data.get('finance_records_return','finance_records')))
     elif data.startswith('finance_reverse_'):
@@ -150,6 +158,8 @@ async def handle_report_menu(data,query,context):
         r=(await run_io(lambda: next(r for r in ledger().operations() if r['id']==oid)))
         from expense_manager import start_expense,render_expense
         from income_manager import start_income,render_income
+        if correction and (r['payload'].get('codero_code') or r['payload'].get('codero_payout_id')):
+            raise FinanceError('راجع التراجع أو الاسترجاع من تفاصيل حركة كوديرو.')
         if not correction:
             await start_expense(context,refund=r)
         else:
