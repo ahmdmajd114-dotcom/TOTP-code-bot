@@ -12534,7 +12534,7 @@ def main() -> None:
     codero_manager.configure_codero(codero_manager.CoderoServices(
         owner=OWNER_USER_ID, products=get_catalog_products, plans=get_catalog_plans,
         support_url=CATALOG_SUPPORT_URL,
-        channel_url=os.environ.get("CODERO_CHANNEL_URL", "https://t.me/+M8XsrznhCNJkNTA6"),
+        channel_url="https://t.me/mediflowsubs",
     ))
     configure_financial_debts(active=finance_active, records=financial_debt_records, post=post_debt, repay=financial_repay)
     configure_login(LoginServices(client=supabase,owner_id=OWNER_USER_ID,
