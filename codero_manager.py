@@ -133,6 +133,22 @@ async def _show_products(message, discounted=False, *, heading=""):
     )
 
 
+async def show_codero_home(message, user_id):
+    member = await run_io(lambda: _member(user_id))
+    if member:
+        rows = [[_button("كودي ورابطي", "share"), _button("رصيدي", "balance")],
+                [_button("شوف المنتجات", "products")]]
+    else:
+        rows = [[_button("أوافق وانضم", "join"), _button("شوف المنتجات", "products")]]
+    await message.reply_text(
+        "كوديرو من MedBox 🌿\n\n"
+        "انضم حتى تحصل على كود ورابط مشاركة. اللي يشتري من MedBox بكودك يحصل على خصم ٢٠٪ مرة وحدة.\n"
+        "إلك عمولة ٢٠٪ من المبلغ اللي يدفعه بعد الخصم، وتنضاف لرصيدك فور تثبيت الدفع الكامل.\n"
+        "تگدر تسحب على الماستر من يوصل رصيدك ٥٬٠٠٠ د.ع. نشر الكود اختياري.",
+        reply_markup=_markup(rows),
+    )
+
+
 async def customer_start(message, context, user_id):
     payload = context.args[0] if context.args else ""
     if payload.startswith("ref_"):
@@ -140,7 +156,7 @@ async def customer_start(message, context, user_id):
         if CODE.fullmatch(code):
             await customer_code(message, user_id, code, business=False)
             return
-    await message.reply_text("هلا بيك في ميدبوكس 🌿", reply_markup=_home())
+    await show_codero_home(message, user_id)
 
 
 def _business_offers():
@@ -234,18 +250,7 @@ async def _handle_callback(query, context):
     user = query.from_user
     action, _, argument = query.data.removeprefix("codero:").partition(":")
     if action == "home":
-        member = await run_io(lambda: _member(user.id))
-        if member:
-            rows = [[_button("كودي ورابطي", "share"), _button("رصيدي", "balance")],
-                    [_button("شوف المنتجات", "products")]]
-        else:
-            rows = [[_button("أوافق وانضم", "join"), _button("شوف المنتجات", "products")]]
-        await message.reply_text(
-            "كوديرو من MedBox\nشارك كودك أو رابطك. كل زبون يحصل على خصم ٢٠٪ مرة وحدة عند الدفع الكامل. "
-            "إلك ٢٠٪ من اللي يدفعه بعد الخصم، وتنضاف بعد تثبيت القبض. السحب على الماستر يبدأ من ٥,٠٠٠ د.ع.\n"
-            "نشر القناة والتوصية بالمتجر اختياري.",
-            reply_markup=_markup(rows),
-        )
+        await show_codero_home(message, user.id)
     elif action in {"join", "share"}:
         member = await run_io(lambda: _rpc("join", p_user=user.id, p_username=user.username)) if action == "join" else await run_io(lambda: _member(user.id))
         if not member or not member["active"]:
