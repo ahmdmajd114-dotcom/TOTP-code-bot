@@ -114,21 +114,18 @@ def _products():
     return [p for p in _services.products() if p.get("is_active")]
 
 
-def _plan_label(plan, discounted):
+def _discounted_plan_label(plan):
     price = money(plan["price"])
-    if discounted:
-        _, payable, _ = amounts(price)
-        return f"{plan['name']} — {price:,} ← {payable:,} د.ع"
-    return f"{plan['name']} — {price:,} د.ع"
+    _, payable, _ = amounts(price)
+    return f"{plan['name']} — {price:,} ← {payable:,} د.ع"
 
 
-async def _show_products(message, discounted=False, *, heading=""):
+async def _show_offers(message, *, heading=""):
     products = await run_io(_products)
-    prefix = "offer" if discounted else "product"
     prompt = "اختَر منتج حتى تشوف الباقات والأسعار." if products else "المنتجات ما ظهرت حالياً. جرّب بعد شوي."
     await message.reply_text(
         f"{heading}\n\n{prompt}" if heading else prompt,
-        reply_markup=_markup([[_button(p["name"], f"{prefix}:{p['id']}")] for p in products]
+        reply_markup=_markup([[_button(p["name"], f"offer:{p['id']}")] for p in products]
                              + [[_button("رجوع", "home")]]),
     )
 
@@ -136,10 +133,9 @@ async def _show_products(message, discounted=False, *, heading=""):
 async def show_codero_home(message, user_id):
     member = await run_io(lambda: _member(user_id))
     if member:
-        rows = [[_button("كودي ورابطي", "share"), _button("رصيدي", "balance")],
-                [_button("شوف المنتجات", "products")]]
+        rows = [[_button("كودي ورابطي", "share"), _button("رصيدي", "balance")]]
     else:
-        rows = [[_button("أوافق وانضم", "join"), _button("شوف المنتجات", "products")]]
+        rows = [[_button("أوافق وانضم", "join")]]
     await message.reply_text(
         "<b>كوديرو من MedBox 🌿</b>\n\n"
         "هي حملة ترويجية لمنتجاتنا تحصل من خلالها على نسبة لكل زبون ياتي من خلالك بالكود الذي ستحصل عليه\n"
@@ -166,7 +162,7 @@ def _business_offers():
     products = {str(p["id"]): p["name"] for p in _products()}
     plans = (ledger().client.table("catalog_plans").select("product_id,name,price")
              .eq("is_active", True).order("price").limit(120).execute().data)
-    lines = [f"{products[str(p['product_id'])]} · {_plan_label(p, True)}" for p in plans
+    lines = [f"{products[str(p['product_id'])]} · {_discounted_plan_label(p)}" for p in plans
              if str(p["product_id"]) in products]
     return "\n".join(lines[:12])[:2400]
 
@@ -193,7 +189,7 @@ async def customer_code(message, user_id, text, *, business):
             await message.reply_text(heading + ("\n\n" + prices if prices else ""),
                 reply_markup=_markup([[_url("كل المنتجات والباقات", url)]]))
         else:
-            await _show_products(message, True, heading=heading)
+            await _show_offers(message, heading=heading)
     except Exception:
         logger.exception("Could not process a Codero referral")
         await message.reply_text("تعذر عرض كوديرو حالياً. جرّب بعد شوي.")
@@ -252,7 +248,7 @@ async def _handle_callback(query, context):
     message = query.message
     user = query.from_user
     action, _, argument = query.data.removeprefix("codero:").partition(":")
-    if action == "home":
+    if action in {"home", "products", "product"}:
         await show_codero_home(message, user.id)
     elif action in {"join", "share"}:
         member = await run_io(lambda: _rpc("join", p_user=user.id, p_username=user.username)) if action == "join" else await run_io(lambda: _member(user.id))
@@ -268,10 +264,14 @@ async def _handle_callback(query, context):
         await message.reply_text(f"كودك\n{code}\n\nرابط المشاركة\n{link}\n\n"
             f"نص جاهز للمشاركة\nخصم ٢٠٪ على مشتريات MedBox مرة وحدة بكودي {code}\n{link}",
             reply_markup=_markup(buttons), disable_web_page_preview=True)
-    elif action == "products":
-        await _show_products(message)
-    elif action in {"product", "offer"}:
-        discounted = action == "offer" and bool(await run_io(lambda: pending_code(user.id)))
+    elif action in {"offer", "offers"}:
+        if not await run_io(lambda: pending_code(user.id)):
+            await show_codero_home(message, user.id)
+            return
+        if action == "offers":
+            await _show_offers(message)
+            return
+
         def product_plans():
             product = next((item for item in _products() if str(item["id"]) == argument), None)
             return product, [p for p in _services.plans(argument) if p.get("is_active")] if product else []
@@ -279,11 +279,9 @@ async def _handle_callback(query, context):
         if not product or not plans:
             await message.reply_text("ماكو باقات بأسعار محددة لهذا المنتج حالياً.", reply_markup=_home())
             return
-        buttons = [[_url("أطلب من الدعم", _services.support_url)], [_button("رجوع", "offers" if discounted else "products")]]
-        await message.reply_text(product["name"] + "\n\n" + "\n".join(_plan_label(p, discounted) for p in plans),
+        buttons = [[_url("أطلب من الدعم", _services.support_url)], [_button("رجوع", "offers")]]
+        await message.reply_text(product["name"] + "\n\n" + "\n".join(_discounted_plan_label(p) for p in plans),
                                  reply_markup=_markup(buttons))
-    elif action == "offers":
-        await _show_products(message, bool(await run_io(lambda: pending_code(user.id))))
     elif action == "balance":
         balance = await run_io(lambda: _rpc("balance", p_user=user.id))
         current = await run_io(lambda: _rows("payouts").eq("member_id", user.id).in_("status", ["pending", "processing"]).limit(1).execute().data)
