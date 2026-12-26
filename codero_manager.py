@@ -1,5 +1,6 @@
 """Codero enrollment, customer referrals, and owner-reviewed payouts."""
 from dataclasses import dataclass
+from html import escape
 import logging
 import re
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -260,10 +261,19 @@ async def _handle_callback(query, context):
             return
         code = member["code"]
         link = support_referral_url(_services.support_url, code)
-        buttons = [[_button("رجوع", "home")]]
-        await message.reply_text(f"كودك\n{code}\n\nرابط المشاركة\n{link}\n\n"
-            f"نص جاهز للمشاركة\nخصم ٢٠٪ على مشتريات MedBox مرة وحدة بكودي {code}\n{link}",
-            reply_markup=_markup(buttons), disable_web_page_preview=True)
+        support_username = urlsplit(_services.support_url).path.strip("/")
+        await message.reply_text(
+            "شارك هذه الرسالة الجاهزة أو أي رسالة تحب، ولكن ضروري تضمين رابط الإحالة أو الكود.\n\n"
+            "<b>خصم بنسبة 20% على أي اشتراك دراسي من متجر Medbox Pro</b>\n"
+            "يشمل اشتراكات ChatGPT وGoodnote وتطبيق التفريغ الدراسي Scripta.\n\n"
+            "للاستفادة من الخصم اضغط على الرابط أدناه:\n"
+            f'<a href="{escape(link)}">Medbox Pro</a>\n\n'
+            f"أو أرسل الكود <code>{escape(code)}</code> إلى المعرّف التالي:\n"
+            f"@{escape(support_username)}",
+            parse_mode="HTML",
+            reply_markup=_markup([[_button("رجوع", "home")]]),
+            disable_web_page_preview=True,
+        )
     elif action in {"offer", "offers"}:
         if not await run_io(lambda: pending_code(user.id)):
             await show_codero_home(message, user.id)
