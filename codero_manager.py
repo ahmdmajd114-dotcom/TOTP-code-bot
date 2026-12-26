@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 import logging
 import re
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from financial_ledger import FinanceError, ledger, money
 from runtime_scheduler import run_io
@@ -20,8 +21,6 @@ class CoderoServices:
     products: object
     plans: object
     support_url: str
-    catalog_url: str
-    channel_url: str
 
 
 _services = None
@@ -158,13 +157,22 @@ async def customer_start(message, context, user_id):
     await show_codero_home(message, user_id)
 
 
-def _business_offers():
-    products = {str(p["id"]): p["name"] for p in _products()}
-    plans = (ledger().client.table("catalog_plans").select("product_id,name,price")
-             .eq("is_active", True).order("price").limit(120).execute().data)
-    lines = [f"{products[str(p['product_id'])]} · {_discounted_plan_label(p)}" for p in plans
-             if str(p["product_id"]) in products]
-    return "\n".join(lines[:12])[:2400]
+def support_referral_url(support_url, code):
+    url = urlsplit(support_url)
+    params = dict(parse_qsl(url.query, keep_blank_values=True))
+    params.pop("profile", None)
+    params["text"] = code
+    return urlunsplit(url._replace(query=urlencode(params)))
+
+
+SUPPORT_WELCOME = (
+    "أهلاً وسهلاً بكم في متجر مدبوكس 🌿\n\n"
+    "تتوفر الكثير من الاشتراكات لتطبيقات الذكاء الاصطناعي منها ChatGPT، "
+    "وتطبيقات الكتابة مثل Goodnote وFreenote.\n"
+    "ولا ننسى تطبيقنا المبدع Scripta، واللي يُستخدم لتفريغ محاضرات الدكاترة، "
+    "والعديد من الاشتراكات الأخرى.\n\n"
+    "مع خصم 20% على أي منتج تريد، علماً أن الخصم لمرة واحدة."
+)
 
 
 async def customer_code(message, user_id, text, *, business):
@@ -179,15 +187,10 @@ async def customer_code(message, user_id, text, *, business):
             "self": "كودك مخصص للناس اللي تحيلهم.",
             "invalid": "ما لكيت كود كوديرو فعّال بهالاسم.",
         }[status]
-        if status not in {"ok", "locked"}:
+        if business:
+            await message.reply_text(SUPPORT_WELCOME if status == "ok" else heading)
+        elif status not in {"ok", "locked"}:
             await message.reply_text(heading)
-        elif business:
-            code = await run_io(lambda: pending_code(user_id))
-            bot = await message.get_bot().get_me()
-            url = f"https://t.me/{bot.username}?start=ref_{code.removesuffix(SUFFIX)}" if code else _services.catalog_url
-            prices = await run_io(_business_offers) if code else ""
-            await message.reply_text(heading + ("\n\n" + prices if prices else ""),
-                reply_markup=_markup([[_url("كل المنتجات والباقات", url)]]))
         else:
             await _show_offers(message, heading=heading)
     except Exception:
@@ -255,12 +258,9 @@ async def _handle_callback(query, context):
         if not member or not member["active"]:
             await message.reply_text("كودك مو فعّال حالياً.", reply_markup=_home())
             return
-        bot = await context.bot.get_me()
         code = member["code"]
-        link = f"https://t.me/{bot.username}?start=ref_{code.removesuffix(SUFFIX)}"
-        buttons = [[_url("الكتلوك", _services.catalog_url)], [_button("رجوع", "home")]]
-        if _services.channel_url:
-            buttons[0].append(_url("قناة MedBox", _services.channel_url))
+        link = support_referral_url(_services.support_url, code)
+        buttons = [[_button("رجوع", "home")]]
         await message.reply_text(f"كودك\n{code}\n\nرابط المشاركة\n{link}\n\n"
             f"نص جاهز للمشاركة\nخصم ٢٠٪ على مشتريات MedBox مرة وحدة بكودي {code}\n{link}",
             reply_markup=_markup(buttons), disable_web_page_preview=True)

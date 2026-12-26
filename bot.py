@@ -12534,8 +12534,6 @@ def main() -> None:
     codero_manager.configure_codero(codero_manager.CoderoServices(
         owner=OWNER_USER_ID, products=get_catalog_products, plans=get_catalog_plans,
         support_url=CATALOG_SUPPORT_URL,
-        catalog_url=os.environ.get("CODERO_CATALOG_URL", "https://totp-code-bot.onrender.com/catalog"),
-        channel_url=os.environ.get("CODERO_CHANNEL_URL", "https://t.me/+M8XsrznhCNJkNTA6"),
     ))
     configure_financial_debts(active=finance_active, records=financial_debt_records, post=post_debt, repay=financial_repay)
     configure_login(LoginServices(client=supabase,owner_id=OWNER_USER_ID,
