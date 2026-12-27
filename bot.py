@@ -73,7 +73,7 @@ from reports_manager import (
 from finance_integration import (
     StoreFinance, configure_store_finance, active as finance_active,
     financial_shortcut, intercept_payment, intercept_expense_photo,
-    finance_owner_input, active_report, financial_debt_records, post_debt, financial_repay,
+    finance_owner_input, active_report, financial_debt_records, post_debt, financial_repay, change_debt_cancellation,
     require_legacy_write, record_instagram_finance, record_instagram_commission,
 )
 from financial_ledger import FinanceError, ledger, source_id, money as financial_money
@@ -12548,7 +12548,8 @@ def main() -> None:
         support_url=CATALOG_SUPPORT_URL,
         channel_url="https://t.me/mediflowsubs",
     ))
-    configure_financial_debts(active=finance_active, records=financial_debt_records, post=post_debt, repay=financial_repay)
+    configure_financial_debts(active=finance_active, records=financial_debt_records, post=post_debt,
+                              repay=financial_repay, change_cancellation=change_debt_cancellation)
     configure_login(LoginServices(client=supabase,owner_id=OWNER_USER_ID,
         accounts=get_customer_totp_accounts,selected=get_selected_totp_account,select=remember_selected_totp_account,
         paused=get_auto_reply_paused, eligible=has_active_chatgpt_subscription,

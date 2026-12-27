@@ -113,6 +113,37 @@ class PostgresTransactionTests(unittest.TestCase):
 
     def remaining(self,did):return int(self.sql(f"select remaining from finance_debts where owner_id={self.owner} and id='{did}'"))
 
+    def test_debt_cancellation_preserves_purchase_cash_and_actual_repayment(self):
+        if self.sql("select to_regprocedure('finance_change_debt_cancellation(bigint,text,text,bigint,text,bigint,text)') is not null") != 't':
+            self.skipTest("Install supabase_debt_cancellation.sql in the local test database")
+        sale = self.op(payments=[{'wallet': 'master', 'amount': 3000}], new_debt=5000)
+        self.rpc(sale)
+        debt_id = 'DEBT-' + sale['id']
+        payment = self.op('debt_repayment', customer_id=123,
+                          payments=[{'wallet': 'master', 'amount': 1000}],
+                          settlements=[{'debt_id': debt_id, 'amount': 1000}])
+        self.rpc(payment)
+        before = self.balances()
+        cancel = (f"select finance_change_debt_cancellation({self.owner},'DEBT-CHANGE-test',"
+                  f"'{debt_id}',123,'cancel',4000,'{payment['id']}')")
+        self.sql(cancel.replace("4000", "5000"), ok=False)
+        self.assertEqual(self.remaining(debt_id), 4000)
+        self.sql(cancel)
+        self.assertTrue(json.loads(self.sql(cancel))['duplicate'])
+        self.assertEqual(self.remaining(debt_id), 0)
+        self.assertEqual(self.sql(f"select cancelled_amount from finance_debts where owner_id={self.owner} and id='{debt_id}'"), '4000')
+        self.assertEqual(self.sql(f"select sales from finance_operations where owner_id={self.owner} and id='{sale['id']}'"), '8000')
+        self.assertEqual(self.balances(), before)
+        self.rpc(self.op('refund', customer_id=123, reference_id=sale['id'],
+                         payments=[{'wallet': 'master', 'amount': 4001}]), False)
+        self.rpc(self.op('reversal', reference_id=payment['id']), False)
+        reopen = (f"select finance_change_debt_cancellation({self.owner},'DEBT-CHANGE-undo',"
+                  f"'{debt_id}',123,'reopen',4000,'DEBT-CHANGE-test')")
+        self.sql(reopen)
+        self.assertTrue(json.loads(self.sql(reopen))['duplicate'])
+        self.assertEqual(self.remaining(debt_id), 4000)
+        self.assertEqual(self.balances(), before)
+
     def test_sale_and_credit_are_one_atomic_commit(self):
         p=self.op(payments=[{'wallet':'master','amount':15000}],credit_added=7000);self.rpc(p)
         self.assertEqual(self.balances()['wallet:master'],115000);self.assertEqual(self.balances()['credit:123'],7000)

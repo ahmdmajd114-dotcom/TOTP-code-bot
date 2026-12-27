@@ -15,6 +15,7 @@ from threading import RLock
 from typing import Callable, TYPE_CHECKING
 import uuid
 
+from financial_ledger import FinanceError
 from payment_storage import integer_text
 
 if TYPE_CHECKING:
@@ -42,10 +43,11 @@ _storage_lock = RLock()
 _financial = None
 
 
-def configure_financial_debts(*, active, records, post, repay):
+def configure_financial_debts(*, active, records, post, repay, change_cancellation=None):
     """Inject the shared ledger without importing the bot or its clients."""
     global _financial
-    _financial = dict(active=active, records=records, post=post, repay=repay)
+    _financial = dict(active=active, records=records, post=post, repay=repay,
+                      change_cancellation=change_cancellation)
 
 
 def _ledger_active():
@@ -452,6 +454,7 @@ def build_debt_main_keyboard(*, finance=False) -> _services.markup:
         [_services.button("➕ تسجيل دين", callback_data="debt_menu_new")],
         [_services.button("💵 تسديد دين", callback_data="debt_list_repay_0")],
         [_services.button("🧾 سجل الديون المسددة", callback_data="debt_list_paid_0")],
+        [_services.button("الديون الملغاة", callback_data="debt_list_cancelled_0")],
         [_services.button("🔄 تحديث", callback_data="finance_customers" if finance else "debt_main")],
     ]
     if finance:
@@ -904,13 +907,19 @@ async def show_debt_main(message, *, edit=False, finance=False):
 async def _show_list(query, mode="open", page=0, *, debts=None, title=None, page_prefix=None):
     if debts is None:
         debts = (await run_io(lambda: list_debts()))
-        debts = [d for d in debts if (d["status"] == "مدفوع" if mode == "paid"
-                 else d["status"] in OPEN_STATUSES and d["remaining"] > 0)]
+        if mode in {"paid", "cancelled"}:
+            status = "مدفوع" if mode == "paid" else "ملغى"
+            debts = [d for d in debts if d["status"] == status]
+        else:
+            debts = [d for d in debts if d["status"] in OPEN_STATUSES and d["remaining"] > 0]
     page = max(0, min(page, max(0, (len(debts) - 1) // 8)))
     buttons = []
     for debt in debts[page * 8:(page + 1) * 8]:
         callback = "debt_repay" if mode == "repay" else "debt_view"
-        label = f"{debt['customer_line'] or debt['chat_id']} | {debt['product']} | {_money(debt['remaining'])}"
+        balance = _money(debt["remaining"])
+        if debt.get("cancelled_amount"):
+            balance = f"ملغى {_money(debt['cancelled_amount'])}"
+        label = f"{debt['customer_line'] or debt['chat_id']} | {debt['product']} | {balance}"
         buttons.append([(label[:90], f"{callback}_{debt['chat_id']}_{debt['row_number']}")])
     navigation = []
     page_prefix = page_prefix or f"debt_list_{mode}_"
@@ -921,7 +930,8 @@ async def _show_list(query, mode="open", page=0, *, debts=None, title=None, page
     if navigation:
         buttons.append(navigation)
     buttons.append([(BTN_BACK, "debt_main")])
-    heading = title or ("اختَر الدين لتسديده" if mode == "repay" else "الديون المسددة" if mode == "paid" else "الديون المفتوحة")
+    heading = title or {"repay": "اختَر الدين لتسديده", "paid": "الديون المسددة",
+                        "cancelled": "الديون الملغاة"}.get(mode, "الديون المفتوحة")
     await query.edit_message_text(
         heading + f"\nعدد السجلات: {len(debts)}\n" + ("اختَر السجل لعرض التفاصيل." if debts else "ماكو سجلات."),
         reply_markup=_keyboard(buttons),
@@ -936,13 +946,20 @@ async def _show_detail(query, debt):
     buttons = []
     if debt["remaining"] > 0 and debt["status"] in OPEN_STATUSES:
         buttons.append([("💵 تسديد هذا الدين", f"debt_repay_{debt['chat_id']}_{debt['row_number']}")])
+    cancelled = debt.get("cancelled_amount", 0)
+    if debt.get("ledger_managed") and _financial.get("change_cancellation"):
+        if cancelled:
+            buttons.append([("↩️ تراجع عن إلغاء الدين", f"debt_reopen_{debt['chat_id']}_{debt['row_number']}")])
+        elif debt["remaining"] > 0 and debt["status"] in OPEN_STATUSES:
+            buttons.append([("إلغاء الدين", f"debt_waive_{debt['chat_id']}_{debt['row_number']}")])
+    cancelled_line = f"المبلغ الملغى: {_money(cancelled)}\n" if cancelled else ""
     buttons += [[("➕ دين جديد لنفس الزبون", f"debt_new_customer_{debt['chat_id']}")],
                 [("📋 كل ديون الزبون", f"debt_customer_{debt['chat_id']}")], [(BTN_BACK, "debt_main")]]
     await query.edit_message_text(
         f"💳 تفاصيل الدين\nالزبون: {debt['customer_line']}\nالمعرف: {debt['chat_id']}\n"
         f"المنتج: {debt['product']}\nالباقة: {debt['plan_name'] or '—'}\n"
         f"المبلغ الأصلي: {_money(debt['original_amount'])}\nالمسدد: {_money(debt['paid_total'])}\n"
-        f"المتبقي: {_money(debt['remaining'])}\nالحالة: {debt['status']}\n"
+        f"{cancelled_line}المتبقي: {_money(debt['remaining'])}\nالحالة: {debt['status']}\n"
         f"تاريخ الدين: {debt['created_at']}\nآخر تسديد: {debt['last_paid_at'] or '—'}\n"
         f"رقم الدين: {debt['debt_id']}", reply_markup=_keyboard(buttons),
     )
@@ -1051,6 +1068,40 @@ async def settle_debt_payment(query, context, state, *, direct=False):
     return True
 
 
+async def _confirm_debt_cancellation(query, context, data):
+    await query.answer()
+    if data.startswith("debt_change_confirm_"):
+        token = data.removeprefix("debt_change_confirm_")
+        pending = context.user_data.get("debt_cancellation")
+        if not pending or pending["token"] != token:
+            raise FinanceError("انتهت صلاحية التأكيد. افتح تفاصيل الدين من جديد.")
+        debt, action = pending["debt"], pending["action"]
+        await run_io(_financial["change_cancellation"], "DEBT-CHANGE-" + token, debt, action)
+        current = await run_io(_get_debt, debt["chat_id"], debt["row_number"])
+        if not current:
+            raise FinanceError("الحركة محفوظة. حدّث قائمة الديون لعرض الحالة.")
+        await _show_detail(query, current)
+        return
+
+    _, option, chat, row = data.split("_", 3)
+    debt = await run_io(_get_debt, int(chat), int(row))
+    if not debt or not debt.get("ledger_managed") or not _financial.get("change_cancellation"):
+        raise FinanceError("افتح الدين من السجل المالي المعتمد.")
+    action = "cancel" if option == "waive" else "reopen"
+    amount = debt["remaining"] if action == "cancel" else debt.get("cancelled_amount", 0)
+    if amount <= 0 or (action == "cancel" and debt["status"] not in OPEN_STATUSES):
+        raise FinanceError("حالة الدين تغيّرت. افتح تفاصيله من جديد.")
+    token = uuid.uuid4().hex
+    context.user_data["debt_cancellation"] = {"token": token, "debt": debt, "action": action}
+    title = "إلغاء المتبقي من الدين" if action == "cancel" else "إعادة المبلغ الملغى لذمة الزبون"
+    await query.edit_message_text(
+        f"{title}\nالزبون: {debt['customer_line'] or debt['chat_id']}\nالمبلغ: {_money(amount)}\n"
+        "الشراء والتسديدات المسجلة تبقى محفوظة.",
+        reply_markup=_keyboard([[("تأكيد", f"debt_change_confirm_{token}")],
+                                [(BTN_BACK, f"debt_view_{chat}_{row}")]]),
+    )
+
+
 async def handle_debt_callback(update, context):
     global _pending_debt
     query = update.callback_query
@@ -1062,6 +1113,7 @@ async def handle_debt_callback(update, context):
         if data in {"debt_main", "debt_back_to_main"}:
             _pending_debt = None
             context.user_data.pop("debt_search", None)
+            context.user_data.pop("debt_cancellation", None)
             await query.answer()
             await show_debt_main(query.message, edit=True)
         elif data.startswith("debt_list_") or data == "debt_menu_repay":
@@ -1085,7 +1137,10 @@ async def handle_debt_callback(update, context):
             name, username = (await run_io(lambda: _services.identity(chat_id)))
             await query.answer()
             await start_debt_for_customer(context, chat_id, name, username)
+        elif data.startswith(("debt_waive_", "debt_reopen_", "debt_change_confirm_")):
+            await _confirm_debt_cancellation(query, context, data)
         elif data.startswith(("debt_view_", "debt_repay_")):
+            context.user_data.pop("debt_cancellation", None)
             _, action, chat, row = data.split("_", 3)
             debt = (await run_io(lambda: _get_debt(int(chat), int(row))))
             if not debt:
@@ -1137,6 +1192,8 @@ async def handle_debt_callback(update, context):
         else:
             context.user_data.pop("debt_search", None)
             await _handle_debt_creation_callback(update, context)
+    except FinanceError as exc:
+        await query.message.reply_text(f"⚠️ {exc}")
     except Exception:
         logger.exception("Debt UI failed for %s", data)
         await query.message.reply_text("⚠️ تعذر قراءة أو تحديث الديون. أعد المحاولة؛ لا تعتبر العملية مثبتة قبل ظهور التأكيد.", reply_markup=build_debt_main_keyboard())
@@ -1192,6 +1249,7 @@ def cancel_debt_input(context):
     global _pending_debt
     _pending_debt = None
     context.user_data.pop("debt_search", None)
+    context.user_data.pop("debt_cancellation", None)
     for state in _pending_repayments.values():
         state["awaiting_amount"] = False
 

@@ -147,7 +147,7 @@ async def render(message,context,view='home'):
         text+='\n\nبداية الفترات السابقة لاعتماد الأرصدة غير متاحة، ولا يُعاد بناؤها بالتخمين.'
         rows+=pager(p['wallets'],page,'wallets')
     elif action=='debts':
-        p=r['positions'];text=(f"💳 حركة الديون ضمن الفلاتر\nجديد: {t['debt_new']:,}\nمسدد: {t['debt_paid']:,}\nرصيد مضاف: {t['credit_added']:,}\nرصيد مستخدم: {t['credit_used']:,}\n\n"
+        p=r['positions'];text=(f"💳 حركة الديون ضمن الفلاتر\nجديد: {t['debt_new']:,}\nمسدد: {t['debt_paid']:,}\nصافي الملغى: {t['debt_cancelled']:,}\nرصيد مضاف: {t['credit_added']:,}\nرصيد مستخدم: {t['credit_used']:,}\n\n"
             f"أرصدة إجمالية لكل المتجر\nديون بداية الفترة: {amount(p['debt_opening'])}\nديون نهايتها: {amount(p['debt_closing'])}\nالمتبقي الآن: {p['debt_current']:,}\nأرصدة الزبائن الآن: {p['credit_current']:,}\nالخزن الآن: {p['cash_current']:,}\nالأرصدة المحفوظة للزبائن التزام، وليست ربحاً.\nالفترات السابقة لاعتماد البداية لا تملك رصيداً تاريخياً موثوقاً.")
     elif action=='compare':
         text='📊 مقارنة بفترة سابقة مماثلة حتى نفس الوقت، بتوقيت بغداد'

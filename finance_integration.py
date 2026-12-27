@@ -262,14 +262,25 @@ def financial_debt_records(chat_id=None,open_only=False):
         used_rows.add(row_number)
         if chat_id is not None and d['customer_id']!=int(chat_id):continue
         remaining=int(d['remaining']);original=int(d['original'])
+        cancelled=int(d.get('cancelled_amount') or 0)
         if open_only and remaining<=0:continue
         result.append({'row_number':row_number,'debt_id':d['id'],
           'chat_id':d['customer_id'],'customer_line':d['customer_name'],'product':d['product'],
           'product_id':d.get('product_id'),'plan_id':d.get('plan_id'),'plan_name':d.get('plan_name'),
-          'created_at':d['created_at'],'remaining':remaining,'original_amount':original,'paid_total':original-remaining,
-          'status':'مدفوع' if remaining==0 else 'جزئي' if remaining<original else 'غير مدفوع',
+          'created_at':d['created_at'],'remaining':remaining,'original_amount':original,'paid_total':original-remaining-cancelled,
+          'cancelled_amount':cancelled,'ledger_managed':True,
+          'status':'ملغى' if cancelled else 'مدفوع' if remaining==0 else 'جزئي' if remaining<original else 'غير مدفوع',
           'last_paid_at':d.get('last_paid_at') or '', 'last_operation_id':d.get('last_operation_id') or ''})
     return result
+
+
+def change_debt_cancellation(operation, debt, action):
+    current = ledger()
+    current.require_active()
+    return current.rpc('finance_change_debt_cancellation', p_id=operation,
+                       p_debt=debt['debt_id'], p_customer=debt['chat_id'], p_action=action,
+                       p_expected=debt['remaining'] if action == 'cancel' else debt['cancelled_amount'],
+                       p_previous=debt['last_operation_id'] or None)
 
 
 def post_debt(chat_id,name,product,amount,*,debt_id,product_id=None,plan_id=None,plan_name=None):

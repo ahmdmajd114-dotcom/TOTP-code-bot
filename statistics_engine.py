@@ -6,14 +6,14 @@ import re
 from financial_ledger import BAGHDAD, FinanceError, money
 
 MONEY = ('received', 'spent', 'sales', 'expenses', 'refunds', 'debt_new',
-         'debt_paid', 'credit_added', 'credit_used', 'capital', 'withdrawals',
+         'debt_paid', 'debt_cancelled', 'credit_added', 'credit_used', 'capital', 'withdrawals',
          'discounts', 'fees', 'purchase_cash', 'repayment_cash', 'deposit_cash',
          'mixed_cash', 'legacy_cash', 'receipt_corrections', 'spend_corrections',
          'net_sales', 'product_costs', 'operating_expenses', 'fee_expenses', 'general_expenses', 'unknown_expenses')
 COUNTS = ('sales_count', 'receipts_count', 'expense_count', 'reversal_count')
 LABELS = {'received':'المقبوض المسجل بعد التصحيحات', 'spent':'الخارج المسجل بعد التصحيحات',
           'sales':'المبيعات المسجلة', 'expenses':'المصاريف', 'refunds':'المسترجعات',
-          'debt_new':'ديون جديدة', 'debt_paid':'ديون مسددة', 'credit_added':'رصيد مضاف للزبائن',
+          'debt_new':'ديون جديدة', 'debt_paid':'ديون مسددة', 'debt_cancelled':'صافي الديون الملغاة', 'credit_added':'رصيد مضاف للزبائن',
           'credit_used':'رصيد مستخدم', 'capital':'رأس مال مضاف', 'withdrawals':'سحب شخصي',
           'discounts':'الخصومات', 'fees':'رسوم محتسبة', 'purchase_cash':'قبض مخصص للشراء',
           'repayment_cash':'قبض مخصص لتسديد الدين', 'deposit_cash':'قبض محفوظ رصيداً',
@@ -124,6 +124,8 @@ def make_events(snapshot):
         for metric, field in [('debt_new','new_debt'), ('credit_added','credit_added'),
                               ('credit_used','credit_used'), ('discounts','discount'), ('fees','fee')]:
             add(metric, p.get(field))
+        if kind in {'debt_cancel', 'debt_reopen'}:
+            add('debt_cancelled', _amount(p['debt_amount']) * (1 if kind == 'debt_cancel' else -1))
         settlements = p.get('settlements') or []
         for s in settlements:
             debt = debts.get(str(s['debt_id']))
@@ -225,7 +227,7 @@ def positions(snapshot, start, end, events, filters):
     debt_now=sum(_amount(d['remaining']) for d in snapshot['debts'])
     def debt_at(point):
         if not cutoff or point<cutoff: return None
-        return debt_now-sum(e['metrics']['debt_new']-e['metrics']['debt_paid'] for e in events if e['at'] and e['at']>=point)
+        return debt_now-sum(e['metrics']['debt_new']-e['metrics']['debt_paid']-e['metrics']['debt_cancelled'] for e in events if e['at'] and e['at']>=point)
     return {'wallets':[r for r in rows if r['key'].startswith('wallet:')],
             'credits':[r for r in rows if r['key'].startswith('credit:')], 'debt_current':debt_now,
             'debt_opening':debt_at(start) if start else None,'debt_closing':debt_at(end),

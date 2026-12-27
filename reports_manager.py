@@ -143,7 +143,9 @@ async def handle_report_menu(data,query,context):
         if codero_payout:
             text += f"\nسحب كوديرو #{codero_payout} · التراجع بعد رجوع مبلغ التحويل فعلياً."
         buttons=[]
-        if not r['historical'] and r['kind']!='reversal':
+        if r['kind'] in {'debt_cancel', 'debt_reopen'}:
+            text += f"\nمبلغ الدين: {p['debt_amount']:,} دينار\nراجع تفاصيل الدين لإدارة الإلغاء."
+        if not r['historical'] and r['kind'] not in {'reversal', 'debt_cancel', 'debt_reopen'}:
             buttons.append([('إلغاء مالي مرتبط','finance_reverse_'+oid)])
             if r['kind'] in {'sale','expense'} and not (codero or codero_payout):
                 buttons.append([('تصحيح بعملية بديلة','finance_correct_'+oid)])

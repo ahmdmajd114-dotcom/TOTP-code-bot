@@ -23,6 +23,7 @@ KINDS = {
     'transfer': 'تحويل بين الخزن', 'capital': 'إضافة رأس مال',
     'withdrawal': 'سحب شخصي', 'debt_issue': 'دين جديد',
     'credit_adjustment': 'تسوية رصيد زبون', 'vault_adjustment': 'تسوية خزنة',
+    'debt_cancel': 'إلغاء دين', 'debt_reopen': 'تراجع عن إلغاء دين',
     'reversal': 'إلغاء مرتبط بعملية',
 }
 _ledger = None
@@ -139,12 +140,15 @@ class Ledger:
                 'Debt has repayments; reverse them first':'هذا الدين عليه تسديدات لاحقة. تراجع عن التسديدات المرتبطة أولاً، ثم عن الدين.',
                 'Operation already has a refund or reversal':'هذه العملية مرتبطة باسترجاع أو تراجع سابق. افتح الحركة التابعة وراجعها أولاً.',
                 'Debt balance changed':'متبقي الدين تغيّر؛ أعد اختياره وراجع مبلغ التسديد.',
+                'finance_debt_cancellation_consistent':'تراجع عن إلغاء الدين من تفاصيله قبل التراجع عن تسديد مرتبط به.',
                 'Codero referral is invalid or already used':'كود كوديرو تغيّر أو الزبون استخدمه سابقاً. راجع البطاقة.',
                 'Invalid Codero payment':'عملية كوديرو تحتاج تثبيت كامل السعر المخفّض بدون دين أو رصيد.',
                 'Codero commission already reserved or paid':'العمولة محجوزة أو مسحوبة. استخدم استرجاعاً مرتبطاً بالعملية حتى يبقى حق المشارك.',
                 'Use a separate reversal for a Codero':'تراجع عن حركة كوديرو من تفاصيلها قبل تسجيل بديل.',
                 'Insufficient customer credit':'رصيد الزبون لا يغطي المبلغ المحدد؛ راجع التوزيع.',
             }
+            if name == 'finance_change_debt_cancellation' and getattr(exc, 'code', None) == 'PGRST202':
+                raise FinanceError('شغّل ملف supabase_debt_cancellation.sql في Supabase لتفعيل إلغاء الدين.') from exc
             for marker,message in messages.items():
                 if marker in reason:raise FinanceError(message) from exc
             raise FinanceError('تعذر تأكيد العملية المالية. أعد المحاولة بنفس البطاقة.') from exc

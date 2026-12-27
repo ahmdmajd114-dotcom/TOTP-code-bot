@@ -73,6 +73,8 @@ def upsert_row(sheet,row,key_index,*,replace=False):
 def mirror_debts(payload):
     sheet=_services.debts()
     affected={s['debt_id'] for s in payload.get('settlements',[])}
+    if payload.get('debt_id'):
+        affected.add(payload['debt_id'])
     source=payload['id']
     if payload['kind']=='reversal':
         original=ledger().operation(payload['reference_id'])
@@ -82,10 +84,10 @@ def mirror_debts(payload):
     if payload['kind']=='reversal':debts=ledger().debts(original.get('customer_id'))
     for d in debts:
         if d['id'] not in affected and d.get('source_operation_id')!=source:continue
-        remaining=int(d['remaining']);original=int(d['original'])
+        remaining=int(d['remaining']);original=int(d['original']);cancelled=int(d.get('cancelled_amount') or 0)
         values=[d['created_at'],str(d['customer_id']),d['customer_name'],d['product'],remaining,
-                'مدفوع' if remaining==0 else 'جزئي' if remaining<original else 'غير مدفوع',d.get('last_paid_at') or '',
-                d['id'],d.get('product_id') or '',d.get('plan_id') or '',d.get('plan_name') or '',original,original-remaining,
+                'ملغى' if cancelled else 'مدفوع' if remaining==0 else 'جزئي' if remaining<original else 'غير مدفوع',d.get('last_paid_at') or '',
+                d['id'],d.get('product_id') or '',d.get('plan_id') or '',d.get('plan_name') or '',original,original-remaining-cancelled,
                 d.get('last_paid_at') or d['created_at'],d.get('last_operation_id') or '']
         if d.get('legacy_row'):
             sheet.update(range_name=f"A{d['legacy_row']}:O{d['legacy_row']}",values=[values],value_input_option='RAW')
@@ -125,6 +127,9 @@ def _project_sheets(payload):
     journal=ensure_sheet('السجل المالي',['رقم العملية','تاريخ الحركة','تاريخ التسجيل','النوع','الزبون','المنتج','المقبوض','الخارج','المبيعات','المصروف','المسترجع','الدين الجديد','رصيد مضاف','رصيد مستخدم','مرجع'])
     record=ledger().operation(oid)
     upsert_row(journal,[oid,stamp,record['recorded_at'],KINDS.get(kind,kind),payload.get('customer_name') or str(payload.get('customer_id') or ''),payload.get('product') or '',record['cash_in'],record['cash_out'],record['sales'] or 0,record['expense'],record['refunded'],payload.get('new_debt',0),payload.get('credit_added',0),payload.get('credit_used',0),payload.get('reference_id') or ''],0)
+    if kind in {'debt_cancel', 'debt_reopen'}:
+        mirror_debts(payload)
+        return
     accounts=ledger().accounts();wallet_sheet=_services.wallets()
     if wallet_sheet is None:raise FinanceError('ورقة الخزن غير متاحة.')
     names=list(dict.fromkeys([*wallet_sheet.row_values(1),*_services.wallet_names(),*(k[7:] for k in accounts if k.startswith('wallet:'))]))
