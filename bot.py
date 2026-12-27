@@ -9998,6 +9998,7 @@ async def handle_reply_keyboard_button(update: Update, context: ContextTypes.DEF
         return True
 
     if text in {BTN_DEBT, "دين 💳"}:
+        context.user_data.pop('finance_report_input', None)
         await show_debt_main(message)
         return True
 

@@ -444,16 +444,22 @@ def build_debt_plan_keyboard(product_id: str) -> _services.markup:
 
 
 
-def build_debt_main_keyboard() -> _services.markup:
+def build_debt_main_keyboard(*, finance=False) -> _services.markup:
     """القائمة الأولى للدين من زر لوحة الأونر."""
-    return _services.markup([
+    rows = [
         [_services.button("📋 المديونون والمبالغ المتبقية", callback_data="debt_list_open_0")],
         [_services.button("🔎 بحث عن زبون", callback_data="debt_search")],
         [_services.button("➕ تسجيل دين", callback_data="debt_menu_new")],
         [_services.button("💵 تسديد دين", callback_data="debt_list_repay_0")],
         [_services.button("🧾 سجل الديون المسددة", callback_data="debt_list_paid_0")],
-        [_services.button("🔄 تحديث", callback_data="debt_main")],
-    ])
+        [_services.button("🔄 تحديث", callback_data="finance_customers" if finance else "debt_main")],
+    ]
+    if finance:
+        rows.extend([
+            [_services.button("بطاقة زبون مالية", callback_data="finance_customer_lookup")],
+            [_services.button(BTN_BACK, callback_data="finance_home")],
+        ])
+    return _services.markup(rows)
 
 
 
@@ -875,12 +881,13 @@ def _money(amount):
     return "غير محفوظ بالسجل القديم" if amount is None else f"{_services.format_money(amount)} د.ع"
 
 
-async def show_debt_main(message, *, edit=False):
+async def show_debt_main(message, *, edit=False, finance=False):
+    keyboard = build_debt_main_keyboard(finance=finance)
     try:
         debts = (await run_io(lambda: list_debts()))
     except Exception:
         logger.exception("Cannot load debt dashboard")
-        await message.reply_text("⚠️ تعذر تحميل الديون. أعد المحاولة؛ لم أعتبر السجلات فارغة.", reply_markup=build_debt_main_keyboard())
+        await message.reply_text("⚠️ تعذر تحميل الديون. أعد المحاولة؛ لم أعتبر السجلات فارغة.", reply_markup=keyboard)
         return
     opened = [d for d in debts if d["status"] in OPEN_STATUSES and d["remaining"] > 0]
     content = ("💳 منظومة الديون\n\n"
@@ -889,9 +896,9 @@ async def show_debt_main(message, *, edit=False):
                f"الديون المفتوحة: {len(opened)}\n"
                f"الديون المسددة: {sum(d['status'] == 'مدفوع' for d in debts)}")
     if edit:
-        await message.edit_text(content, reply_markup=build_debt_main_keyboard())
+        await message.edit_text(content, reply_markup=keyboard)
     else:
-        await message.reply_text(content, reply_markup=build_debt_main_keyboard())
+        await message.reply_text(content, reply_markup=keyboard)
 
 
 async def _show_list(query, mode="open", page=0, *, debts=None, title=None, page_prefix=None):

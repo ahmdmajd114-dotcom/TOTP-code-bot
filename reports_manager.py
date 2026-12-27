@@ -173,8 +173,8 @@ async def handle_report_menu(data,query,context):
         drafts=(await run_io(lambda: ledger().client.table('finance_drafts').select('state').eq('owner_id',services().owner_id).order('updated_at',desc=True).limit(50).execute())).data or []
         drafts=[r['state'] for r in drafts if not r['state'].get('closed') and not r['state'].get('committed')]
         await query.message.reply_text(text+'\n\nبطاقات غير مثبتة: '+str(len(drafts)),reply_markup=menu_keyboard([[(f"{s.get('customer_name') or 'عام'} — {s.get('product') or s['flow']}", 'finance_draft_'+s['draft_id'])] for s in drafts[:15]]))
-    elif data.startswith('finance_customers'):
-        context.user_data['finance_report_input']='customer';await query.message.reply_text('أرسل chat_id لعرض بطاقة الزبون المالية:',reply_markup=menu_keyboard([]))
+    elif data == 'finance_customer_lookup':
+        context.user_data['finance_report_input']='customer';await query.message.reply_text('أرسل chat_id لعرض بطاقة الزبون المالية:',reply_markup=menu_keyboard([], back='finance_customers'))
 
 
 async def report_input(update,context):

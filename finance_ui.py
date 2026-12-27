@@ -334,6 +334,10 @@ async def handle_finance_menu(update, context):
         context.user_data.pop('finance_report_input',None)
         if data == 'finance_home':
             await show_finance(query.message)
+        elif data == 'finance_customers':
+            from debt_manager import cancel_debt_input, show_debt_main
+            cancel_debt_input(context)
+            await show_debt_main(query.message, finance=True)
         elif data == 'finance_sql':
             with Path(__file__).with_name('supabase_financial_ledger.sql').open('rb') as document:
                 await context.bot.send_document(chat_id=_services.owner_id, document=document, caption='شغّل الملف مرة واحدة في SQL Editor بمشروع Supabase نفسه، ثم اضغط تهيئة ومراجعة.')
@@ -386,7 +390,7 @@ async def handle_finance_menu(update, context):
             from vault_manager import render_vault
             if state.get('committed') or state.get('closed'):raise FinanceError('هذه البطاقة مثبتة أو ملغاة.')
             await {'income':render_income,'expense':render_expense,'vault':render_vault}[state['flow']](state,context)
-        elif data.startswith(('finance_reports', 'finance_period_', 'finance_records', 'finance_view_', 'finance_pending', 'finance_reverse_', 'finance_refund_', 'finance_correct_', 'finance_customers')):
+        elif data.startswith(('finance_reports', 'finance_period_', 'finance_records', 'finance_view_', 'finance_pending', 'finance_reverse_', 'finance_refund_', 'finance_correct_', 'finance_customer_lookup')):
             from reports_manager import handle_report_menu
             await handle_report_menu(data, query, context)
         elif data.startswith('finance_wallet_'):
