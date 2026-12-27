@@ -26,6 +26,7 @@ import asyncio
 from catalog_read_cache import catalog_read
 from performance_diagnostics import configure_performance, show_performance
 import codero_manager
+import owner_chat_actions
 import logging
 import json
 from html import escape
@@ -10545,6 +10546,8 @@ async def on_owner_private_message(update: Update, context: ContextTypes.DEFAULT
     # أزرار الإدارة الرئيسية تأخذ الأولوية على أي وضع إدخال قديم.
     if await handle_reply_keyboard_button(update, context):
         return
+    if await owner_chat_actions.handle_input(update, context):
+        return
     if await handle_delivery_admin_input(update,context):
         return
     if await finance_owner_input(update, context):
@@ -10855,6 +10858,8 @@ async def on_instagram_manager_private_message(update: Update, context: ContextT
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Open the owner menu or the customer’s campaign menu."""
     if update.effective_user is None:
+        return
+    if await owner_chat_actions.handle_start(update, context):
         return
     if (update.effective_user.id == OWNER_USER_ID and update.effective_chat
             and update.effective_chat.type == "private" and context.args == ["codero"]):
@@ -12548,6 +12553,7 @@ def main() -> None:
         support_url=CATALOG_SUPPORT_URL,
         channel_url="https://t.me/mediflowsubs",
     ))
+    owner_chat_actions.configure(owner_chat_actions.OwnerChatServices(owner_id=OWNER_USER_ID, client=supabase))
     configure_financial_debts(active=finance_active, records=financial_debt_records, post=post_debt,
                               repay=financial_repay, change_cancellation=change_debt_cancellation)
     configure_login(LoginServices(client=supabase,owner_id=OWNER_USER_ID,
@@ -12676,6 +12682,7 @@ def main() -> None:
 
     # أمر /start — يرسل لوحة المفاتيح الثابتة (مصروف/دخل/إضافة حساب)
     app.add_handler(CommandHandler("start", cmd_start))
+    app.add_handler(CallbackQueryHandler(owner_chat_actions.handle_callback, pattern=r"^managechat:"))
     app.add_handler(CommandHandler("codero", codero_manager.owner_panel))
     app.add_handler(CallbackQueryHandler(codero_manager.handle_codero_callback, pattern=r"^codero:"))
     app.add_handler(MessageHandler(

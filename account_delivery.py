@@ -265,16 +265,24 @@ async def start_link(context,bm,chat_id,text):
         except Exception:pass
     if bm is None:raise FinanceError('استخدم /link داخل محادثة المستفيد.')
     try:
-        data=await run_io(rpc,'start',id=str(uuid.uuid4()),code=match[1],customer_id=chat_id,
-            customer_name=bm.chat.full_name or bm.chat.first_name or str(chat_id),business_id=bm.business_connection_id,message_id=bm.message_id)
+        return await open_delivery_request(
+            context, code=match[1], customer_id=chat_id,
+            customer_name=bm.chat.full_name or bm.chat.first_name or str(chat_id),
+            business_id=bm.business_connection_id, message_id=bm.message_id,
+        )
     except FinanceError as exc:
-        # Explicitly missing extension leaves untouched legacy behavior. Native
-        # credentials are not auto-sent through an uninstalled workflow.
+        # An explicitly missing extension leaves the established fallback intact.
         if 'supabase_account_delivery.sql' in str(exc):return False
         await context.bot.send_message(chat_id=_services.owner_id,text='⚠️ '+str(exc));return True
+
+
+async def open_delivery_request(context, *, code, customer_id, customer_name, business_id, message_id):
+    """Open the existing owner review from a Business chat or a private owner action."""
+    data = await run_io(rpc, 'start', id=str(uuid.uuid4()), code=code, customer_id=customer_id,
+                        customer_name=customer_name, business_id=business_id, message_id=message_id)
     if not data.get('managed'):return False
     if data['request']['status']=='draft' and not data['request']['state'] and not data['contracts'] and not data.get('legacy_reminders'):
-        state={'mode':'new','step':'funding','seats':1,'payer_id':chat_id}
+        state={'mode':'new','step':'funding','seats':1,'payer_id':customer_id}
         eligible=[f for f in data['funding'] if f['available']>0 and _services.is_chatgpt(f.get('product'))]
         if len(eligible)==1:
             f=eligible[0];plans=payment_plan_options(await run_io(catalog_options), f)
