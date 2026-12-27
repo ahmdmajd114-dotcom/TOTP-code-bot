@@ -290,7 +290,10 @@ async def _handle_callback(query, context):
         support_username = urlsplit(_services.support_url).path.strip("/")
         channel_link = f'\n\n<a href="{escape(_services.channel_url)}">انضم إلى قناة MedBox</a>' if _services.channel_url else ""
         await message.reply_text(
-            "شارك هذه الرسالة الجاهزة أو أي رسالة تحب، ولكن ضروري تضمين رابط الإحالة أو الكود.\n\n"
+            "شارك الرسالة التالية أو اكتب أي رسالة تحب، المهم تضمّن رابط الإحالة أو الكود.",
+            reply_markup=_markup([[_button("رجوع", "home")]]),
+        )
+        await message.reply_text(
             "<b>خصم بنسبة 20% على أي اشتراك دراسي من متجر Medbox Pro</b>\n"
             "يشمل اشتراكات ChatGPT وGoodnote وتطبيق التفريغ الدراسي Scripta.\n\n"
             "للاستفادة من الخصم اضغط على الرابط أدناه:\n"
@@ -298,7 +301,6 @@ async def _handle_callback(query, context):
             f"أو أرسل الكود <code>{escape(code)}</code> إلى المعرّف التالي:\n"
             f"@{escape(support_username)}{channel_link}",
             parse_mode="HTML",
-            reply_markup=_markup([[_button("رجوع", "home")]]),
             disable_web_page_preview=True,
         )
     elif action in {"offer", "offers"}:
