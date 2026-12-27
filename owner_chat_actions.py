@@ -12,6 +12,7 @@ from finance_ui import keyboard, suspend_finance_inputs
 from financial_ledger import FinanceError
 from income_manager import start_income
 from runtime_scheduler import run_io
+from scripta_offer import telegram_offer_text
 
 
 logger = logging.getLogger(__name__)
@@ -82,8 +83,9 @@ async def send_customer_text(context, target, text, *, include_draft=False):
     """Send via Business and report definitive Telegram refusals privately."""
     chat_id = target.chat.id
     connection = target.business_connection_id
+    message = telegram_offer_text(text)
     try:
-        await context.bot.send_message(business_connection_id=connection, chat_id=chat_id, text=text)
+        await context.bot.send_message(business_connection_id=connection, chat_id=chat_id, **message)
         return
     except Exception as exc:
         reason = _business_send_error(exc)
@@ -93,7 +95,7 @@ async def send_customer_text(context, target, text, *, include_draft=False):
             current = await run_io(_services.current_connection)
             if current and current != connection:
                 try:
-                    await context.bot.send_message(business_connection_id=current, chat_id=chat_id, text=text)
+                    await context.bot.send_message(business_connection_id=current, chat_id=chat_id, **message)
                     return
                 except Exception as retry_exc:
                     reason = _business_send_error(retry_exc)
@@ -108,7 +110,7 @@ async def send_customer_text(context, target, text, *, include_draft=False):
     }[reason]
     await context.bot.send_message(chat_id=_services.owner_id, text=f"⚠️ ما انرسلت الرسالة للزبون. {detail}")
     if include_draft:
-        await context.bot.send_message(chat_id=_services.owner_id, text=text)
+        await context.bot.send_message(chat_id=_services.owner_id, **message)
 
 
 async def handle_start(update, context):

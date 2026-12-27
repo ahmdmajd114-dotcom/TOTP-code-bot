@@ -27,6 +27,7 @@ from catalog_read_cache import catalog_read
 from performance_diagnostics import configure_performance, show_performance
 import codero_manager
 import owner_chat_actions
+from scripta_offer import is_direct_scripta_inquiry, is_scripta, telegram_offer_text
 import logging
 import json
 from html import escape
@@ -6073,7 +6074,10 @@ async def classify_intent(customer_chat_id: int, text: str) -> tuple[list[str], 
         categories.append("شكر")
     catalog_products = (await run_io(lambda: get_catalog_products()))
     matched_products = match_catalog_products(text, catalog_products)
-    if matched_products and await catalog_mention_is_purchase(
+    direct_scripta = [product for product in matched_products if is_scripta(product)]
+    if direct_scripta and is_direct_scripta_inquiry(text) and not has_support_signal(text):
+        categories.extend(catalog_category(product["id"]) for product in direct_scripta)
+    elif matched_products and await catalog_mention_is_purchase(
         customer_chat_id, text, [dict(product) for product in matched_products]
     ):
         categories.extend(catalog_category(product["id"]) for product in matched_products)
@@ -11773,7 +11777,7 @@ async def dispatch_customer_owner_shortcut(update, context, bm, text, *, private
             await context.bot.send_message(
                 business_connection_id=bm.business_connection_id,
                 chat_id=chat_id,
-                text=product_reply,
+                **telegram_offer_text(product_reply),
             )
         except Exception:
             logger.exception("Failed to send owner-requested catalog product to %s", chat_id)
@@ -12196,8 +12200,8 @@ async def on_business_message(update: Update, context: ContextTypes.DEFAULT_TYPE
         await context.bot.send_message(
             business_connection_id=bm.business_connection_id,
             chat_id=chat_id,
-            text=reply_text,
             reply_markup=reply_markup,
+            **telegram_offer_text(reply_text),
         )
         sent_replies.append(reply_text)
     if not sent_replies:

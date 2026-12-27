@@ -6,6 +6,7 @@ import re
 from typing import Iterable, Mapping
 
 from intent_fallback import normalize_arabic_text
+from scripta_offer import SCRIPTA_NAMES, SCRIPTA_OFFER_TEXT, is_scripta
 
 
 CATALOG_CATEGORY_PREFIX = "catalog:"
@@ -46,6 +47,8 @@ def match_catalog_products(text: str, products: Iterable[Mapping[str, object]]) 
             continue
         terms = [str(product.get("name") or "")]
         terms.extend(str(alias) for alias in (product.get("aliases") or []))
+        if is_scripta(product):
+            terms.extend(SCRIPTA_NAMES)
         positions: list[int] = []
         for term in terms:
             candidate = normalize_arabic_text(term)
@@ -97,7 +100,7 @@ def format_customer_catalog_reply(
     product: Mapping[str, object],
     plans: Iterable[Mapping[str, object]],
 ) -> str | None:
-    """Render only currently active catalog data; never fall back to fixed prices."""
+    """Render customer offers for active products with visible plans."""
     if not product.get("is_active"):
         return None
     # الظهور للزبون منفصل عن حالة الباقة وعن عرضها في الموقع العام.
@@ -107,6 +110,8 @@ def format_customer_catalog_reply(
     ]
     if not active_plans:
         return None
+    if is_scripta(product):
+        return SCRIPTA_OFFER_TEXT
 
     lines = [f"بلي موجود، عدنا باقات {product.get('name')} التالية:", ""]
     for plan in active_plans:

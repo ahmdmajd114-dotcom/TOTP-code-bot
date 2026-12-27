@@ -7,6 +7,7 @@ from catalog_logic import (
     format_customer_catalog_reply,
     match_catalog_products,
 )
+from scripta_offer import is_direct_scripta_inquiry, telegram_offer_text
 
 
 PRODUCTS = [
@@ -66,6 +67,21 @@ class CatalogReplyTests(unittest.TestCase):
 
     def test_no_active_plan_means_no_customer_offer(self):
         self.assertIsNone(format_customer_catalog_reply(PRODUCTS[0], []))
+
+    def test_scripta_offer_uses_requested_order_and_telegram_bold(self):
+        product = {"id": "s", "name": "Scripta", "is_active": True}
+        self.assertEqual(match_catalog_products("شكد سعر سكربتا؟", [product]), [product])
+        self.assertTrue(is_direct_scripta_inquiry("شكد سعر سكربتا؟"))
+        self.assertTrue(is_direct_scripta_inquiry("شنو تطبيق سكربتا؟"))
+        self.assertFalse(is_direct_scripta_inquiry("عندي مشكلة بتطبيق سكربتا"))
+        reply = format_customer_catalog_reply(product, [{"is_active": True}])
+        headings = ["Go |", "Standard |", "Plus |", "الاقتصادي", "المتوازن", "المتقدم"]
+        self.assertEqual(sorted(headings, key=reply.index), headings)
+        formatted = telegram_offer_text(f"أهلاً & سهلاً\n\n{reply}")
+        self.assertEqual(formatted["parse_mode"], "HTML")
+        self.assertTrue(formatted["text"].startswith("أهلاً &amp; سهلاً\n\n<b>"))
+        self.assertIn("<b>33.33 نقطة بالدقيقة</b>", formatted["text"])
+        self.assertIsNone(format_customer_catalog_reply(product, [{"is_active": True, "show_to_customers": False}]))
 
 
 if __name__ == "__main__":
