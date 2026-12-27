@@ -97,7 +97,8 @@ class CustomerFirstDispatcher:
         chat = getattr(update, 'effective_chat', None)
         owner = user is None or user.id == self.owner_id
         if not owner and user.id == self.business_owner_id:
-            owner = bool(getattr(update, 'business_message', None) or getattr(update, 'edited_business_message', None))
+            owner = (getattr(chat, 'type', None) == 'private'
+                     or bool(getattr(update, 'business_message', None) or getattr(update, 'edited_business_message', None)))
         lane = 'owner' if owner else 'customer'
         message = getattr(update,'effective_message',None)
         text = getattr(message,'text',None)

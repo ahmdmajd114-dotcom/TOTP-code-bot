@@ -39,6 +39,7 @@ class StoreFinance:
     subscription: Callable
     notify: Callable
     instagram: Callable
+    scripta_operator_id: int | None = None
 
 
 def configure_store_finance(config):
@@ -48,7 +49,8 @@ def configure_store_finance(config):
     configure_projection(ProjectionServices(config.spreadsheet,config.payment_sheet,config.expense_sheet,
         config.wallet_sheet,financial_wallet_names,config.debt_sheet,config.subscription,config.instagram))
     configure_finance_ui(FinanceServices(config.owner_id,config.products,config.plans,financial_wallet_names,
-        config.identity,config.button,config.markup,snapshot,project_operation,config.subscription,config.notify))
+        config.identity,config.button,config.markup,snapshot,project_operation,config.subscription,config.notify,
+        scripta_operator_id=config.scripta_operator_id))
 
 
 def configured():return _config is not None

@@ -208,6 +208,52 @@ class FinancialFlowTests(unittest.IsolatedAsyncioTestCase):
         await ui.handle_finance_callback(self.query(pending,'commit'),self.context)
         self.assertTrue(self.db.draft(s['draft_id'])['committed']);self.assertEqual(len(self.db.posts),1)
 
+    async def test_scripta_operator_can_complete_only_their_own_sale_with_safe_retry(self):
+        ui.services().scripta_operator_id = 88
+        main = await start_income(self.context, customer_id=456)
+        state = await start_income(self.context, source='scripta_support',
+                                   quick={'operator_id': 88, 'preferred_product_id': 'p2'})
+        self.assertEqual(self.context.bot.send_message.await_args.kwargs['chat_id'], 88)
+        chat = SimpleNamespace(id=88, type='private')
+        operator = SimpleNamespace(id=88)
+        message = SimpleNamespace(text='123', reply_to_message=None, reply_text=AsyncMock())
+        update = SimpleNamespace(effective_chat=chat, effective_user=operator, message=message)
+        self.assertTrue(await ui.handle_finance_input(update, self.context))
+        state = self.db.draft(state['draft_id'])
+        self.assertEqual((state['customer_id'], state['product_id'], state['step']), (123, 'p2', 'wallet'))
+
+        def callback(card, action, *, actor=88, chat_type='private'):
+            update = self.query(card, action, owner=actor)
+            update.effective_chat = SimpleNamespace(id=actor, type=chat_type)
+            update.callback_query.message.message_id = card.get('message_id')
+            return update
+
+        await ui.handle_finance_callback(callback(main, 'deposit'), self.context)
+        await ui.handle_finance_callback(callback(state, 'wallet0', chat_type='group'), self.context)
+        await ui.handle_finance_callback(callback(state, 'wallet0', actor=99), self.context)
+        self.assertEqual(self.db.draft(main['draft_id']), main)
+        self.assertEqual(self.db.draft(state['draft_id']), state)
+        await ui.handle_finance_callback(callback(state, 'wallet0'), self.context)
+        state = self.db.draft(state['draft_id'])
+        self.assertNotIn('credit', state['allowed_actions'])
+        self.assertNotIn('editproduct', state['allowed_actions'])
+        await ui.handle_finance_callback(callback(state, 'credit'), self.context)
+        self.assertEqual(self.db.draft(state['draft_id']), state)
+
+        self.db.fail = True
+        await ui.handle_finance_callback(callback(state, 'commit'), self.context)
+        pending = self.db.draft(state['draft_id'])
+        self.assertFalse(self.db.posts)
+        await ui.handle_finance_callback(callback(pending, 'editamount'), self.context)
+        self.assertEqual(self.db.draft(state['draft_id']), pending)
+        self.db.fail = False
+        self.db.lose_response = True
+        await ui.handle_finance_callback(callback(pending, 'commit'), self.context)
+        await ui.handle_finance_callback(callback(pending, 'commit'), self.context)
+        self.assertEqual(self.db.posts, [pending['prepared_payload']])
+        self.assertEqual(self.db.posts[0]['product'], 'Scripta')
+        ui.services().notify.assert_not_awaited()
+
     async def test_lost_success_response_is_detected_even_after_restart(self):
         s=await start_income(self.context,customer_id=123)
         s.update(step='summary',product='ChatGPT',sales=8000,payments=[{'wallet':'ماستر','amount':8000}]);self.db.save_draft(s)

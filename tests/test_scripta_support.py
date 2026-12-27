@@ -8,7 +8,6 @@ from scripta_support import ScriptaSupport
 
 class ScriptaSupportTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.receipt_review = AsyncMock(return_value=True)
         self.support = ScriptaSupport(
             owner_id=7, support_id=8,
             products=lambda: [{"name": "Scripta", "id": "script", "is_active": True}],
@@ -17,9 +16,9 @@ class ScriptaSupportTests(unittest.IsolatedAsyncioTestCase):
             classify_faq=lambda text: ["سلام"] if text.startswith("السلام عليكم") else ["شكر"] if text == "شكرا" else [],
             greeting_only=lambda text: text == "السلام عليكم",
             faq_reply=lambda category: {"سلام": "وعليكم السلام", "شكر": "تدللون، بالخدمة"}[category],
-            receipt_review=self.receipt_review,
         )
-        self.bot = NS(send_message=AsyncMock(), get_business_connection=AsyncMock(),
+        self.bot = NS(send_message=AsyncMock(), send_photo=AsyncMock(return_value=NS(message_id=2)),
+                      get_business_connection=AsyncMock(),
                       delete_business_messages=AsyncMock())
         self.job = NS(schedule_removal=Mock())
         self.context = NS(bot=self.bot, job_queue=NS(run_once=Mock(return_value=self.job)))
@@ -62,15 +61,18 @@ class ScriptaSupportTests(unittest.IsolatedAsyncioTestCase):
                 await self.support.handle_message(self.update, self.context, self.message(text))
             income.assert_not_awaited()
         self.bot.send_message.assert_not_awaited()
-        self.receipt_review.assert_not_awaited()
+        self.bot.send_photo.assert_not_awaited()
 
     async def test_authorized_receipt_review_uses_original_photo_and_scripta_connection(self):
         reply = NS(photo=[NS(file_id="proof")], from_user=NS(id=1234))
-        await self.support.handle_message(self.update, self.context, self.message("AC", sender=8, reply=reply))
-        args = self.receipt_review.await_args
-        self.assertEqual(args.args[2].business_connection_id, "scripta")
-        self.assertEqual(args.args[2].photo, reply.photo)
-        self.assertEqual(args.kwargs["preferred_product_id"], "script")
+        with patch("scripta_support.ledger"), patch("scripta_support.start_income", new_callable=AsyncMock) as income:
+            await self.support.handle_message(self.update, self.context, self.message("AC", sender=8, reply=reply))
+        self.bot.send_photo.assert_awaited_once_with(chat_id=8, photo="proof", caption="وصل قبض سكربتا 🌿")
+        quick = income.await_args.kwargs["quick"]
+        self.assertEqual(quick["business_connection_id"], "scripta")
+        self.assertEqual(quick["preferred_product_id"], "script")
+        self.assertEqual(quick["operator_id"], 8)
+        self.assertEqual(quick["proof_id"], "proof")
         self.bot.delete_business_messages.assert_awaited_once_with(
             business_connection_id="scripta", message_ids=[15],
         )
@@ -81,8 +83,19 @@ class ScriptaSupportTests(unittest.IsolatedAsyncioTestCase):
             income.side_effect = [FinanceError("الدفتر غير متاح"), None]
             await self.support.handle_message(self.update, self.context, message)
             self.bot.delete_business_messages.assert_not_awaited()
-            self.assertEqual(self.bot.send_message.await_args.kwargs["chat_id"], 7)
+            self.assertEqual(self.bot.send_message.await_args.kwargs["chat_id"], 8)
             await self.support.handle_message(self.update, self.context, message)
         self.assertEqual(income.await_args.kwargs["source"], "scripta_support")
         self.assertEqual(income.await_args.kwargs["quick"]["preferred_product_id"], "script")
         self.bot.delete_business_messages.assert_awaited_once()
+
+    async def test_private_receipt_requires_the_scripta_operator_and_a_customer_id(self):
+        self.update.effective_user = NS(id=8)
+        self.update.effective_chat = NS(id=8, type="private")
+        self.update.message = NS(caption="1234", photo=[NS(file_id="proof")], reply_text=AsyncMock())
+        with patch("scripta_support.ledger"), patch("scripta_support.start_income", new_callable=AsyncMock) as income:
+            await self.support.private_photo(self.update, self.context)
+            self.assertEqual(income.await_args.kwargs["customer_id"], 1234)
+            self.update.effective_chat.type = "group"
+            await self.support.private_photo(self.update, self.context)
+        income.assert_awaited_once()

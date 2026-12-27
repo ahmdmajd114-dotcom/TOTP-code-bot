@@ -10,6 +10,7 @@ from weakref import WeakSet
 from runtime_scheduler import run_io, background_job
 
 from financial_ledger import FinanceError, KINDS, ledger, now_iso, operation_id
+from scripta_offer import SCRIPTA_SUPPORT_SOURCE
 
 logger = logging.getLogger(__name__)
 _services = None
@@ -29,6 +30,7 @@ class FinanceServices:
     project: Callable
     subscription: Callable
     notify: Callable
+    scripta_operator_id: int | None = None
 
 
 def configure_finance_ui(services):
@@ -88,7 +90,43 @@ def card_rows(state, rows):
     return keyboard([[(label, f"{prefix}:{state['draft_id']}:{state['revision']}:{action}") for label, action in line] for line in rows])
 
 
+def scripta_card(state):
+    return bool(_services.scripta_operator_id
+                and state.get('operator_id') == _services.scripta_operator_id
+                and state.get('source') == SCRIPTA_SUPPORT_SOURCE and state.get('flow') == 'income')
+
+
+def _card_actor(update):
+    query = getattr(update, 'callback_query', None)
+    user = query.from_user if query else getattr(update, 'effective_user', None)
+    chat = getattr(update, 'effective_chat', None)
+    if user is None:
+        return None
+    if user.id == _services.owner_id:
+        return user.id
+    if user.id == _services.scripta_operator_id and chat and chat.type == 'private' and chat.id == user.id:
+        return user.id
+    return None
+
+
+def _can_use_card(state, actor):
+    return ((actor == _services.owner_id and not state.get('operator_id'))
+            or (scripta_card(state) and state['operator_id'] == actor))
+
+
+def _scripta_action(action):
+    return (action in {'commit', 'back', 'cancel', 'split', 'date', 'editamount', 'editprice',
+                       'diffprice', 'diffdiscount', 'difffee', 'resetdifference'}
+            or any(action.startswith(prefix) and action[len(prefix):].isdigit() for prefix in ('plan', 'wallet')))
+
+
 async def display(context, state, text, rows, query=None):
+    recipient = _services.owner_id
+    if scripta_card(state):
+        recipient = state['operator_id']
+        rows = [[(label, action) for label, action in row if _scripta_action(action)] for row in rows]
+        rows = [row for row in rows if row]
+        state['allowed_actions'] = [action for row in rows for _, action in row]
     state['revision'] += 1
     (await run_io(lambda: ledger().save_draft(state)))
     markup = card_rows(state, rows)
@@ -98,7 +136,7 @@ async def display(context, state, text, rows, query=None):
         if query:
             await query.edit_message_caption(caption='صورة الإثبات محفوظة؛ تفاصيل العملية بالبطاقة النصية أدناه.',reply_markup=None)
         state['photo']=False
-        sent=await context.bot.send_message(chat_id=_services.owner_id,text=text[:4000],reply_markup=markup)
+        sent=await context.bot.send_message(chat_id=recipient,text=text[:4000],reply_markup=markup)
         state['message_id']=sent.message_id
         (await run_io(lambda: ledger().save_draft(state)))
         return
@@ -112,9 +150,9 @@ async def display(context, state, text, rows, query=None):
     elif state.get('message_id'):
         method = context.bot.edit_message_caption if state.get('photo') else context.bot.edit_message_text
         field = 'caption' if state.get('photo') else 'text'
-        await method(chat_id=_services.owner_id, message_id=state['message_id'], reply_markup=markup, **{field: text})
+        await method(chat_id=recipient, message_id=state['message_id'], reply_markup=markup, **{field: text})
     else:
-        sent = await context.bot.send_message(chat_id=_services.owner_id, text=text, reply_markup=markup)
+        sent = await context.bot.send_message(chat_id=recipient, text=text, reply_markup=markup)
         state['message_id'] = sent.message_id
         (await run_io(lambda: ledger().save_draft(state)))
 
@@ -123,20 +161,21 @@ def customer_text(state):
     return f"الزبون: {state.get('customer_name') or state.get('customer_id') or 'عام'}"
 
 
-def suspend_finance_inputs(except_id=None):
+def suspend_finance_inputs(except_id=None, *, operator_id=None):
     """Keep unfinished cards, but never consume another feature's next text."""
     if ledger().mode()!='active':return
     rows=ledger().client.table('finance_drafts').select('state').eq('owner_id',_services.owner_id).contains('state',{'awaiting':True}).limit(200).execute().data or []
     for row in rows:
         state=row['state']
-        if state['draft_id']!=except_id:
+        if state.get('operator_id') == operator_id and state['draft_id']!=except_id:
             state['awaiting']=False
             ledger().save_draft(state)
 
 
 async def handle_finance_callback(update, context):
     query = update.callback_query
-    if query.from_user.id != _services.owner_id:
+    actor = _card_actor(update)
+    if actor is None or (actor != _services.owner_id and not query.data.startswith('fi:')):
         await query.answer('هذا الزر للأونر فقط.', show_alert=True)
         return
     try:
@@ -147,23 +186,37 @@ async def handle_finance_callback(update, context):
         except Exception:
             logger.warning('Financial callback acknowledgement expired; continuing safely')
         state = (await run_io(lambda: ledger().draft(key)))
+        if not _can_use_card(state, actor):
+            raise FinanceError('هذه البطاقة تخص حساباً آخر.')
+        delegated = scripta_card(state)
+        if delegated and (query.message.message_id != state.get('message_id')
+                          or action not in state.get('allowed_actions', ())):
+            raise FinanceError('هذا الخيار غير متاح على بطاقة قبض سكربتا.')
         saved = None
         if action=='commit' or state.get('prepared_payload') or state.get('committed'):
             saved = await run_io(lambda: ledger().operation(state['operation_id']))
         if saved:
             state['committed'] = True
         if state.get('committed'):
-            await query.message.reply_text(f"✅ العملية محفوظة برقم {state['operation_id']}؛ لم أكررها.",reply_markup=menu_keyboard([[('تفاصيل العملية','finance_view_'+state['operation_id'])]]))
+            markup = None if delegated else menu_keyboard([[('تفاصيل العملية','finance_view_'+state['operation_id'])]])
+            await query.message.reply_text(f"✅ العملية محفوظة برقم {state['operation_id']}؛ لم أكررها.", reply_markup=markup)
             return
+        if delegated and int(revision) != state['revision']:
+            raise FinanceError('استخدم الأزرار الحالية على بطاقة القبض.')
         if action == 'cancel':
             state['closed'], state['awaiting'] = True, False
             (await run_io(lambda: ledger().save_draft(state)))
-            markup=menu_keyboard([])
+            markup=None if delegated else menu_keyboard([])
             await query.edit_message_caption(caption='تم الإلغاء قبل التثبيت.', reply_markup=markup) if state.get('photo') else await query.edit_message_text('تم الإلغاء قبل التثبيت.', reply_markup=markup)
             return
         if state.get('closed'):
             raise FinanceError('هذه البطاقة ملغاة. افتح عملية جديدة.')
-        (await run_io(lambda: suspend_finance_inputs(state['draft_id'])))
+        if delegated and state.get('prepared_payload'):
+            if action == 'commit':
+                await commit_card(state, state['prepared_payload'], context, query)
+                return
+            raise FinanceError('أعد محاولة التثبيت بنفس البيانات أو ألغِ البطاقة.')
+        (await run_io(lambda: suspend_finance_inputs(state['draft_id'], operator_id=state.get('operator_id'))))
         from income_manager import handle_income_action, render_income
         from expense_manager import handle_expense_action, render_expense
         from vault_manager import handle_vault_action, render_vault
@@ -176,8 +229,10 @@ async def handle_finance_callback(update, context):
                     if state.get('return_to'):
                         from reports_manager import handle_report_menu
                         await handle_report_menu(state['return_to'],query,context)
-                    else:
+                    elif not delegated:
                         await show_finance(query.message)
+                    else:
+                        await query.message.reply_text('لبدء قبض آخر استخدم /start.')
                     return
                 back(state)
             else:
@@ -194,7 +249,8 @@ async def handle_finance_callback(update, context):
 
 async def handle_finance_input(update, context):
     message = update.message
-    if not message or not message.text or not update.effective_user or update.effective_user.id != _services.owner_id:
+    actor = _card_actor(update)
+    if not message or not message.text or actor is None:
         return False
     try:
         if not (await run_io(lambda: ledger().active())):
@@ -202,7 +258,9 @@ async def handle_finance_input(update, context):
         # A reply selects that card exactly. Otherwise only one waiting draft
         # may consume input, including after a process restart.
         rows = (await run_io(lambda: ledger().client.table('finance_drafts').select('state').eq('owner_id', _services.owner_id).contains('state', {'awaiting': True}).order('updated_at', desc=True).limit(30).execute())).data or []
-        candidates = [r['state'] for r in rows if not r['state'].get('closed') and not r['state'].get('committed')]
+        candidates = [r['state'] for r in rows if _can_use_card(r['state'], actor)
+                      and not r['state'].get('closed') and not r['state'].get('committed')
+                      and not (scripta_card(r['state']) and r['state'].get('prepared_payload'))]
         if message.reply_to_message:
             candidates = [s for s in candidates if s.get('message_id') == message.reply_to_message.message_id]
         if not candidates:
@@ -229,6 +287,15 @@ async def handle_finance_input(update, context):
 
 
 async def commit_card(state, payload, context, query):
+    delegated = scripta_card(state)
+    if delegated and (
+        payload.get('source') != SCRIPTA_SUPPORT_SOURCE or payload['kind'] != 'sale'
+        or not payload.get('plan_id') or not payload.get('subscription') or not payload.get('customer_id')
+        or payload.get('product_id') != state.get('preferred_product_id') or not payload.get('payments')
+        or payload.get('settlements') or payload.get('credit_used') or payload.get('credit_added')
+        or payload.get('new_debt') or payload.get('codero_code') or state.get('correction_of')
+    ):
+        raise FinanceError('ثبّت باقة سكربتا مدفوعة بعد اختيار الزبون والخزنة.')
     (await run_io(lambda: validate_card_wallets(payload)))
     if state.get('correction_of'):
         payload['correction_of'] = state['correction_of']
@@ -252,7 +319,7 @@ async def commit_card(state, payload, context, query):
                '\nمزامنة الشيت والمتابعة بالطابور وتكتمل بالخلفية.')
     rows=[[('تفاصيل العملية','finance_view_'+payload['id'])]]
     if payload['kind']!='reversal':rows.append([('↩️ التراجع عن العملية','finance_reverse_'+payload['id'])])
-    markup=menu_keyboard(rows)
+    markup=None if delegated else menu_keyboard(rows)
     if state.get('photo'):
         try:
             await query.edit_message_caption(caption=message, reply_markup=markup)
@@ -266,10 +333,11 @@ async def commit_card(state, payload, context, query):
     application=getattr(context,'application',None)
     if application is not None and application.running:
         application.create_task(finance_worker(context))
-    try:
-        await _services.notify(context, payload)
-    except Exception:
-        logger.exception('Financial notification failed after commit')
+    if not delegated:
+        try:
+            await _services.notify(context, payload)
+        except Exception:
+            logger.exception('Financial notification failed after commit')
 
 
 @background_job

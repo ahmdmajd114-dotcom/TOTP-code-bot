@@ -10894,6 +10894,8 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Open the owner menu or the customer’s campaign menu."""
     if update.effective_user is None:
         return
+    if _scripta_support and await _scripta_support.private_start(update, context):
+        return
     if await owner_chat_actions.handle_start(update, context):
         return
     if (update.effective_user.id == OWNER_USER_ID and update.effective_chat
@@ -12586,6 +12588,7 @@ async def on_bot_initialized(app: Application) -> None:
 
 def main() -> None:
     global _scripta_support
+    scripta_operator_id = SCRIPTA_SUPPORT_USER_ID if SCRIPTA_SUPPORT_USER_ID != OWNER_USER_ID else None
     configure_performance(OWNER_USER_ID)
     import income_manager as legacy_income_manager
     legacy_income_manager.configure_legacy(globals())
@@ -12609,6 +12612,7 @@ def main() -> None:
         legacy_debts=lambda: list_store_debts(legacy_only=True), subscription=save_financial_subscription,
         notify=notify_financial_operation,
         instagram=project_financial_instagram,
+        scripta_operator_id=scripta_operator_id,
     ))
     codero_manager.configure_codero(codero_manager.CoderoServices(
         owner=OWNER_USER_ID, products=get_catalog_products, plans=get_catalog_plans,
@@ -12651,7 +12655,7 @@ def main() -> None:
     app = (Application.builder().token(BOT_TOKEN)
            .concurrent_updates(customer_first_processor(
                OWNER_USER_ID,code_request=lambda text: "طلب_كود" in keyword_match_categories(text),
-               before_update=observe_business_update_arrival, business_owner_id=SCRIPTA_SUPPORT_USER_ID))
+               before_update=observe_business_update_arrival, business_owner_id=scripta_operator_id))
            .post_stop(drain_customer_updates)
            .post_init(on_bot_initialized).build())
 
@@ -12680,16 +12684,17 @@ def main() -> None:
     # تعديل الرسالة قد يضيف كلاماً مخالفاً بعد إرسال رسالة عادية؛ نعيد تمريرها
     # لنفس الحارس قبل أن تصل إلى أي من وظائف المتجر.
     app.add_handler(MessageHandler(filters.UpdateType.EDITED_BUSINESS_MESSAGE, on_business_message))
-    if SCRIPTA_SUPPORT_USER_ID and SCRIPTA_SUPPORT_USER_ID != OWNER_USER_ID:
+    if scripta_operator_id:
         from telegram.ext import BusinessConnectionHandler
         _scripta_support = ScriptaSupport(
             owner_id=OWNER_USER_ID, support_id=SCRIPTA_SUPPORT_USER_ID,
             products=get_catalog_products, plans=get_catalog_plans,
             paused=get_auto_reply_paused, quiet=seconds_until_customer_replies_allowed,
             classify_faq=keyword_match_categories, greeting_only=is_greeting_only_message,
-            faq_reply=get_reply_for_category, receipt_review=handle_incoming_payment_photo,
+            faq_reply=get_reply_for_category,
         )
         app.add_handler(BusinessConnectionHandler(_scripta_support.on_connection))
+        app.add_handler(CallbackQueryHandler(_scripta_support.private_callback, pattern=r"^scripta:income$"))
 
     # أزرار تسجيل الدفع — تشتغل بمحادثتك الخاصة مع البوت نفسه
     app.add_handler(CallbackQueryHandler(handle_payment_callback, pattern=r"^pay_"))
@@ -12794,6 +12799,15 @@ def main() -> None:
 
     # رسائل نصية عادية منك بمحادثتك الخاصة مع البوت — تستخدم حالياً
     # بس لالتقاط إدخال مبلغ يدوي أثناء تسجيل دفع (رد على رسالة الصورة)
+    if _scripta_support:
+        app.add_handler(MessageHandler(
+            filters.ChatType.PRIVATE & filters.TEXT & ~filters.COMMAND & filters.User(scripta_operator_id),
+            _scripta_support.private_message,
+        ))
+        app.add_handler(MessageHandler(
+            filters.ChatType.PRIVATE & filters.PHOTO & filters.User(scripta_operator_id),
+            _scripta_support.private_photo,
+        ))
     app.add_handler(
         MessageHandler(
             filters.ChatType.PRIVATE & filters.TEXT & filters.User(INSTAGRAM_MANAGER_USER_ID),

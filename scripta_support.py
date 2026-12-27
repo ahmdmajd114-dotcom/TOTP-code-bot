@@ -3,11 +3,11 @@
 from dataclasses import dataclass
 import logging
 import re
-from types import SimpleNamespace
 from typing import Callable
 
 from catalog_logic import format_customer_catalog_reply
-from financial_ledger import FinanceError
+from financial_ledger import FinanceError, ledger
+from finance_ui import handle_finance_input, keyboard
 from income_manager import start_income
 from intent_fallback import normalize_arabic_text
 from interactive_classifier import has_support_signal
@@ -34,7 +34,6 @@ class ScriptaSupport:
     classify_faq: Callable
     greeting_only: Callable
     faq_reply: Callable
-    receipt_review: Callable
 
     def __post_init__(self):
         self.connections = {}
@@ -66,6 +65,86 @@ class ScriptaSupport:
     def product(self):
         return next((p for p in self.products() if p.get("is_active") and is_scripta(p)), None)
 
+    def _private_operator(self, update):
+        user, chat = update.effective_user, update.effective_chat
+        return bool(user and chat and user.id == self.support_id and chat.type == "private" and chat.id == user.id)
+
+    async def private_start(self, update, context):
+        if not self._private_operator(update):
+            return False
+        args = context.args or []
+        match = re.fullmatch(r"bizChat([1-9][0-9]{0,15})", args[0]) if len(args) == 1 else None
+        if match:
+            await self._open_private_card(update.message, context, customer_id=int(match[1]))
+        else:
+            await update.message.reply_text(
+                "إدارة قبض سكربتا 🌿\nابدأ القبض هنا، أو أرسل صورة الوصل واكتب معرّف الزبون الرقمي بتعليق الصورة.",
+                reply_markup=keyboard([[("💵 تسجيل قبض سكربتا", "scripta:income")]]),
+            )
+        return True
+
+    async def private_callback(self, update, context):
+        query = update.callback_query
+        if not self._private_operator(update):
+            await query.answer("هذا الزر لحساب دعم سكربتا.", show_alert=True)
+            return
+        await query.answer()
+        await self._open_private_card(query.message, context)
+
+    async def private_message(self, update, context):
+        if self._private_operator(update):
+            if update.message.text.strip() == "قبض":
+                await self._open_private_card(update.message, context)
+            else:
+                await handle_finance_input(update, context)
+
+    async def private_photo(self, update, context):
+        if not self._private_operator(update):
+            return
+        message = update.message
+        identifier = (message.caption or "").strip()
+        if not re.fullmatch(r"[1-9][0-9]{0,15}", identifier):
+            await message.reply_text("أعد إرسال صورة الوصل وخلّي معرّف الزبون الرقمي وحده بتعليق الصورة.")
+            return
+        await self._open_private_card(
+            message, context, customer_id=int(identifier), photo_id=message.photo[-1].file_id,
+        )
+
+    async def _open_private_card(self, message, context, **fields):
+        try:
+            await self._open_income(context, **fields)
+        except FinanceError as exc:
+            await message.reply_text(f"⚠️ {exc}")
+        except Exception:
+            logger.exception("Could not open a private Scripta income card")
+            await message.reply_text("⚠️ تعذر فتح بطاقة قبض سكربتا.")
+
+    async def _open_income(self, context, *, customer_id=None, customer_name=None,
+                           customer_username=None, connection_id=None, photo_id=None):
+        if customer_id is not None and (
+            not 0 < customer_id < 2**52 or customer_id in {self.owner_id, self.support_id}
+        ):
+            raise FinanceError("اختَر زبوناً من حساب دعم سكربتا.")
+        product = await run_io(self.product)
+        if not product:
+            raise FinanceError("فعّل منتج سكربتا بالكتالوج أولاً.")
+        photo_message = None
+        if photo_id:
+            await run_io(lambda: ledger().require_active())
+            photo_message = await context.bot.send_photo(
+                chat_id=self.support_id, photo=photo_id, caption="وصل قبض سكربتا 🌿",
+            )
+        await start_income(
+            context, customer_id=customer_id, customer_name=customer_name, photo_message=photo_message,
+            source=SCRIPTA_SUPPORT_SOURCE, quick={
+                "operator_id": self.support_id,
+                "business_connection_id": connection_id,
+                "customer_username": customer_username,
+                "preferred_product_id": str(product["id"]),
+                "proof_id": photo_id,
+            },
+        )
+
     async def _can_auto_reply(self):
         return not self.quiet() and not await run_io(self.paused)
 
@@ -91,7 +170,7 @@ class ScriptaSupport:
             old_job.schedule_removal()
         if sender.id == self.support_id:
             if update.edited_business_message is None:
-                await self._owner_shortcut(update, context, message, text)
+                await self._owner_shortcut(context, message, text)
             return
         if update.edited_business_message is not None or not text or has_support_signal(text):
             return
@@ -124,41 +203,30 @@ class ScriptaSupport:
         greeting = next((self.faq_reply(cat) for cat in ("سلام", "ترحيب") if cat in categories), None)
         return categories, greeting
 
-    async def _owner_shortcut(self, update, context, message, text):
+    async def _owner_shortcut(self, context, message, text):
         if text.lower() not in {"قبض", "ac", "accept"}:
             return
         try:
-            product = await run_io(self.product)
-            if not product:
-                raise FinanceError("فعّل منتج سكربتا بالكتالوج أولاً.")
             reply = message.reply_to_message
-            if reply and reply.photo and reply.from_user and reply.from_user.id == message.chat.id:
-                receipt = SimpleNamespace(chat=message.chat, business_connection_id=message.business_connection_id,
-                                          photo=reply.photo)
-                sent = await self.receipt_review(
-                    update, context, receipt, bypass_rate_limit=True, preferred_product_id=str(product["id"]),
-                )
-                if not sent:
-                    raise FinanceError("تعذر فتح مراجعة صورة قبض سكربتا.")
-            elif text == "قبض":
-                await start_income(
-                    context, customer_id=message.chat.id, source=SCRIPTA_SUPPORT_SOURCE,
-                    customer_name=message.chat.full_name or "زبون", quick={
-                        "business_connection_id": message.business_connection_id,
-                        "customer_username": message.chat.username,
-                        "preferred_product_id": str(product["id"]),
-                    },
-                )
-            else:
+            photo_id = (reply.photo[-1].file_id
+                        if reply and reply.photo and reply.from_user and reply.from_user.id == message.chat.id else None)
+            if not photo_id and text != "قبض":
                 raise FinanceError("استخدم AC كرد على صورة وصل من الزبون بحساب دعم سكربتا.")
+            await self._open_income(
+                context, customer_id=message.chat.id, customer_name=message.chat.full_name or "زبون",
+                customer_username=message.chat.username, connection_id=message.business_connection_id, photo_id=photo_id,
+            )
         except FinanceError as exc:
-            await context.bot.send_message(chat_id=self.owner_id, text=f"سكربتا 🌿\n{exc}")
+            await context.bot.send_message(chat_id=self.support_id, text=f"سكربتا 🌿\n{exc}")
             return
         except Exception:
             logger.exception("Could not open Scripta receipt review")
-            await context.bot.send_message(
-                chat_id=self.owner_id, text="⚠️ تعذّر فتح مراجعة قبض سكربتا. راجع بطاقات القبض قبل إعادة المحاولة.",
-            )
+            try:
+                await context.bot.send_message(
+                    chat_id=self.support_id, text="⚠️ تعذّر فتح مراجعة قبض سكربتا. افتح البوت واضغط Start قبل إعادة المحاولة.",
+                )
+            except Exception:
+                logger.warning("Could not reach Scripta operator in private chat", exc_info=True)
             return
         try:
             await context.bot.delete_business_messages(

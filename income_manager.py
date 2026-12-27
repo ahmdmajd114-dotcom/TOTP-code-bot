@@ -8,7 +8,8 @@ from datetime import datetime
 from financial_ledger import FinanceError, ledger, money, now_iso, parse_wallets, transaction_date
 from financial_ledger import BAGHDAD
 from codero_manager import amounts as codero_amounts, apply_to_income, pending_code, remove_from_income, validate_income
-from finance_ui import services, draft, navigate, display, customer_text, commit_card, suspend_finance_inputs, selected_wallet
+from finance_ui import services, draft, navigate, display, customer_text, commit_card, suspend_finance_inputs, selected_wallet, scripta_card
+from scripta_offer import is_scripta
 
 
 def allocation(state):
@@ -62,21 +63,36 @@ def income_payload(state):
 
 async def start_income(context, *, customer_id=None, customer_name=None, photo_message=None, source=None, quick=None):
     (await run_io(lambda: ledger().require_active()))
-    (await run_io(lambda: suspend_finance_inputs()))
     state = draft('income', customer_id=customer_id, customer_name=customer_name, source=source or 'telegram', sales=0)
     if photo_message is not None:
         state.update(photo=True, message_id=photo_message.message_id)
     if quick:
         state.update(quick)
-    state['step'] = 'purpose' if customer_id is not None and (await run_io(lambda: ledger().debts(customer_id, open_only=True))) else 'product' if customer_id is not None else 'customer'
-    if quick and quick.get('product'):
-        state['step'] = 'summary'
+    await run_io(lambda: suspend_finance_inputs(operator_id=state.get('operator_id')))
+    if scripta_card(state):
+        state['step'] = 'customer'
+        if customer_id is not None:
+            await run_io(lambda: _choose_scripta_product(state))
+            state['history'] = []
+    else:
+        state['step'] = 'purpose' if customer_id is not None and (await run_io(lambda: ledger().debts(customer_id, open_only=True))) else 'product' if customer_id is not None else 'customer'
+        if quick and quick.get('product'):
+            state['step'] = 'summary'
     await render_income(state, context)
     return state
 
 
 def _products():
     return [p for p in services().products() if p.get('is_active')]
+
+
+def _choose_scripta_product(state):
+    product = next((p for p in _products() if str(p['id']) == state.get('preferred_product_id') and is_scripta(p)), None)
+    if not product:
+        raise FinanceError('منتج سكربتا غير متاح حالياً.')
+    _choose_product(state, product)
+    if state['step'] == 'price':
+        raise FinanceError('فعّل باقة لسكربتا في الكتالوج قبل تسجيل القبض.')
 
 
 def _choose_product(state, product):
@@ -98,11 +114,12 @@ def _choose_plan(state, plan):
 
 async def render_income(state, context, query=None):
     step = state['step']
-    heading = '💵 تسجيل قبض\n' + customer_text(state)
+    delegated = scripta_card(state)
+    heading = ('💵 تسجيل قبض سكربتا\n' if delegated else '💵 تسجيل قبض\n') + customer_text(state)
     rows = []
     state['awaiting'] = False
     if step == 'customer':
-        text = heading + '\nأرسل chat_id للزبون، أو اختَر قبضاً عاماً.'
+        text = heading + ('\nأرسل معرّف الزبون الرقمي.' if delegated else '\nأرسل chat_id للزبون، أو اختَر قبضاً عاماً.')
         state['awaiting'] = True
         rows = [[('إيراد آخر بدون زبون', 'general')]]
     elif step == 'purpose':
@@ -173,7 +190,7 @@ async def render_income(state, context, query=None):
                      [('◀️ رجوع','back'), ('إلغاء','cancel')]]
             await display(context, state, text[:4000], rows, query)
             return
-        if state['kind'] == 'sale' and state.get('sales') and state.get('customer_id') and not state.get('correction_of'):
+        if not delegated and state['kind'] == 'sale' and state.get('sales') and state.get('customer_id') and not state.get('correction_of'):
             if await run_io(lambda: pending_code(state['customer_id'])):
                 rows.append([('🏷 تطبيق خصم كوديرو','coderoapply')])
         if state['kind'] != 'credit_deposit' and difference:
@@ -268,6 +285,13 @@ async def handle_income_action(state, action, context, query):
 def income_input(state, text):
     step = state['step']
     if step == 'customer':
+        if scripta_card(state):
+            customer_id = money(text)
+            if not 0 < customer_id < 2**52 or customer_id in {state['operator_id'], services().owner_id}:
+                raise FinanceError('أرسل معرّف تليگرام رقمي صالح للزبون.')
+            state.update(customer_id=customer_id, customer_name=str(customer_id))
+            _choose_scripta_product(state)
+            return
         cid = money(text,signed=True)
         name, username = services().identity(cid)
         state.update(customer_id=cid, customer_name=name, customer_username=username)

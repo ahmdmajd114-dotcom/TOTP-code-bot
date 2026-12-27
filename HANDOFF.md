@@ -40,7 +40,7 @@ MedBox Pro متجر اشتراكات رقمية، منها ChatGPT وGoodnotes �
 | المزامنة | `finance_projection.py`, `finance_subscription.py`, `finance_instagram.py` | آثار ما بعد الحفظ إلى Sheets والاشتراكات وإنستغرام |
 | تسليم ChatGPT | `account_delivery.py`, `supabase_account_delivery.sql` | حسابات مجهزة، رموز /link، عقود، مقاعد، حجز، تسليم، استبدال وتراجع |
 | إدارة الزبون من Telegram Business | `owner_chat_actions.py` | زر «إدارة البوت» يفتح بطاقة خاصة للأونر. الرد على البطاقة يشغّل اختصارات الزبون المعتادة مثل قبض، دفع و`/link` ويبقي الأمر نفسه في الخاص |
-| دعم سكربتا | `scripta_support.py` | حساب Business مستقل يحوي تحية وشكر وعرض سكربتا. اختصار قبض أو AC على وصل يفتح المراجعة في الخاص مع الأونر. `SCRIPTA_SUPPORT_USER_ID` يحدد الحساب، والقيمة صفر تعطل المسار. سجل انتهاء اشتراك سكربتا يُتابَع يدوياً من حساب الدعم |
+| دعم سكربتا | `scripta_support.py` | ردود من حساب Business مستقل. حساب الدعم يفتح ويثبّت قبض باقات سكربتا من خاص البوت، مباشرة أو عبر «إدارة البوت» أو AC على وصل. `SCRIPTA_SUPPORT_USER_ID` يحدد الحساب، والقيمة صفر تعطل المسار. انتهاء الاشتراك للمتابعة اليدوية من حساب الدعم |
 | متابعة الدخول | `login_assistance.py`, `supabase_login_assistance.sql`, `photo_intent.py` | إرشاد بعد التسليم وتمييز بريد/باسكي/كلمة مرور/مصادقة وحفظ المرحلة لكل زبون وحساب |
 | وضع الدوام | `work_hours_manager.py`, `supabase_work_hours.sql` | مرجع لوضع الدوام السابق، غير موصول بتشغيل البوت |
 | التقارير | `reports_manager.py`, `statistics_manager.py`, `statistics_data.py`, `statistics_engine.py`, `statistics_operations.py`, `statistics_export.py` | السجل، تفاصيل العمليات، الإحصائيات والفلاتر والتصدير |
