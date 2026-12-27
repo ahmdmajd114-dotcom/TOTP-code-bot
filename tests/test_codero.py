@@ -4,8 +4,10 @@ import os
 import subprocess
 import unittest
 import uuid
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 
+import codero_manager as codero
 from codero_manager import apply_to_income, amounts, remove_from_income
 from financial_ledger import FinanceError
 from income_manager import income_payload
@@ -32,6 +34,37 @@ class CoderoIncomeTests(unittest.TestCase):
         for extra in ({"credit_used": 1}, {"settlements": [{"amount": 1}]}):
             with self.assertRaises(FinanceError):
                 apply_to_income({"kind": "sale", "sales": 8000, **extra})
+
+
+class CoderoMemberListTests(unittest.IsolatedAsyncioTestCase):
+    async def test_owner_list_uses_member_balance_and_does_not_show_extra_page_row(self):
+        members = [{"user_id": i, "code": f"u{i}_medbox.codero", "active": True} for i in range(9)]
+        rows = Mock()
+        rows.order.return_value = rows
+        rows.range.return_value = rows
+        rows.execute.return_value = SimpleNamespace(data=members)
+        message = SimpleNamespace(reply_text=AsyncMock())
+        with patch.object(codero, "_rows", return_value=rows), patch.object(
+            codero, "_rpc", side_effect=lambda _, p_user: p_user * 1280,
+        ) as balance, patch.object(codero, "_button", side_effect=lambda label, action: (label, action)), patch.object(
+            codero, "_markup", side_effect=lambda buttons: buttons,
+        ):
+            await codero._show_owner_members(message, 0, open_list=True)
+        rows.range.assert_called_once_with(0, 8)
+        self.assertEqual(balance.call_count, 8)
+        sent = message.reply_text.await_args
+        self.assertIn("1,280 د.ع", sent.args[0])
+        self.assertIn("u7_medbox.codero", sent.args[0])
+        self.assertNotIn("u8_medbox.codero", sent.args[0])
+        self.assertEqual(sent.kwargs["reply_markup"][0][0][1], "members:1")
+
+    async def test_member_list_refuses_customer_callback(self):
+        query = SimpleNamespace(message=SimpleNamespace(), from_user=SimpleNamespace(id=11), data="codero:members:0")
+        with patch.object(codero, "_services", SimpleNamespace(owner=10)), patch.object(
+            codero, "_show_owner_members", new_callable=AsyncMock,
+        ) as show:
+            await codero._handle_callback(query, SimpleNamespace())
+        show.assert_not_awaited()
 
 
 @unittest.skipUnless(os.environ.get("CODERO_TEST_DSN"), "Set CODERO_TEST_DSN to isolated PostgreSQL with Codero installed")

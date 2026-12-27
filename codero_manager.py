@@ -16,6 +16,7 @@ CODE = re.compile(r"[a-z0-9_]{1,60}_medbox\.codero", re.IGNORECASE | re.ASCII)
 SUFFIX = "_medbox.codero"
 STATUSES = {"pending": "بانتظار المراجعة", "processing": "قيد التحويل",
             "paid": "تم التحويل", "cancelled": "ملغي", "reversed": "تم التراجع"}
+MEMBERS_PER_PAGE = 8
 
 
 @dataclass
@@ -330,15 +331,52 @@ async def owner_panel(update, context):
         "\n".join(f"{m['user_id']} · {m['code']}" for m in members) or "ماكو بعد")
     text += "\n\nطلبات السحب المفتوحة"
     rows = [[_button(f"#{p['id']} · {p['amount']:,} د.ع · {STATUSES[p['status']]}", f"owner:{p['id']}")] for p in payouts]
+    rows.insert(0, [_button("👥 المشاركون وأرصدتهم", "members_open")])
     rows.append([_button("معاينة واجهة الزبون", "home")])
     await update.message.reply_text(text, reply_markup=_markup(rows))
+
+
+def _owner_member_page(page):
+    offset = page * MEMBERS_PER_PAGE
+    members = (_rows("members").order("joined_at", desc=True).order("user_id")
+               .range(offset, offset + MEMBERS_PER_PAGE).execute().data)
+    balances = [(member, _rpc("balance", p_user=member["user_id"])) for member in members[:MEMBERS_PER_PAGE]]
+    return balances, len(members) > MEMBERS_PER_PAGE
+
+
+async def _show_owner_members(message, page, *, open_list=False):
+    balances, has_next = await run_io(_owner_member_page, page)
+    if not balances:
+        text = "ماكو مشاركين بكوديرو بعد." if page == 0 else "ماكو مشاركين بهالصفحة."
+    else:
+        entries = [
+            f"{member['code']}\nمعرّف تليگرام {member['user_id']}"
+            + ("" if member["active"] else " · غير فعّال")
+            + f"\nالمتاح للسحب {balance:,} د.ع"
+            for member, balance in balances
+        ]
+        text = f"👥 المشاركون بكوديرو · صفحة {page + 1}\n\n" + "\n\n".join(entries)
+    navigation = []
+    if page:
+        navigation.append(_button("◀️ السابق", f"members:{page - 1}"))
+    if has_next:
+        navigation.append(_button("التالي ▶️", f"members:{page + 1}"))
+    send = message.reply_text if open_list else message.edit_text
+    await send(text, reply_markup=_markup([navigation]) if navigation else None)
 
 
 async def _handle_callback(query, context):
     message = query.message
     user = query.from_user
     action, _, argument = query.data.removeprefix("codero:").partition(":")
-    if action in {"home", "products", "product"}:
+    if action in {"members_open", "members"}:
+        if user.id != _services.owner:
+            return
+        if action == "members_open":
+            await _show_owner_members(message, 0, open_list=True)
+        elif re.fullmatch(r"[0-9]{1,6}", argument):
+            await _show_owner_members(message, int(argument))
+    elif action in {"home", "products", "product"}:
         await show_codero_home(message, user.id)
     elif action in {"join", "share"}:
         member = await run_io(lambda: _rpc("join", p_user=user.id, p_username=user.username)) if action == "join" else await run_io(lambda: _member(user.id))
