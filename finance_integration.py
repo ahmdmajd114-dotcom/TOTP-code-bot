@@ -159,13 +159,14 @@ async def intercept_expense_photo(update,context,pending):
         await query.message.reply_text(f'⚠️ {exc}');return True
 
 
-async def financial_shortcut(context,bm,chat_id,text,customer_name=None):
+async def financial_shortcut(context,bm,chat_id,text,customer_name=None,*,delete_command=True):
     command=text.strip()
     if command not in {'صرف','قبض'}:return False
     # Deletion has priority even when the ledger is unavailable/not configured.
-    try:
-        await context.bot.delete_business_messages(business_connection_id=bm.business_connection_id,message_ids=[bm.message_id])
-    except Exception:logger.warning('Cannot delete financial shortcut for %s',chat_id)
+    if delete_command:
+        try:
+            await context.bot.delete_business_messages(business_connection_id=bm.business_connection_id,message_ids=[bm.message_id])
+        except Exception:logger.warning('Cannot delete financial shortcut for %s',chat_id)
     try:
         (await run_io(lambda: ledger().require_active()))
         from debt_manager import cancel_debt_input
@@ -173,7 +174,11 @@ async def financial_shortcut(context,bm,chat_id,text,customer_name=None):
         context.user_data.pop('statistics_input',None)
         if command=='قبض':
             from income_manager import start_income
-            await start_income(context,customer_id=chat_id,customer_name=customer_name)
+            fields = {'customer_id': chat_id, 'customer_name': customer_name}
+            if not delete_command:
+                fields['quick'] = {'business_connection_id': bm.business_connection_id,
+                                   'customer_username': bm.chat.username}
+            await start_income(context, **fields)
         else:
             from expense_manager import start_expense
             await start_expense(context,customer_id=chat_id,customer_name=customer_name)

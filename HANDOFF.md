@@ -39,7 +39,7 @@ MedBox Pro متجر اشتراكات رقمية، منها ChatGPT وGoodnotes �
 | ربط التخزين | `finance_integration.py` | ربط الخدمات ووضع المالية ومصادر البيانات |
 | المزامنة | `finance_projection.py`, `finance_subscription.py`, `finance_instagram.py` | آثار ما بعد الحفظ إلى Sheets والاشتراكات وإنستغرام |
 | تسليم ChatGPT | `account_delivery.py`, `supabase_account_delivery.sql` | حسابات مجهزة، رموز /link، عقود، مقاعد، حجز، تسليم، استبدال وتراجع |
-| إدارة الزبون من Telegram Business | `owner_chat_actions.py` | زر «إدارة البوت» يفتح بطاقة خاصة للأونر للقبض والدين والصرف ومراجعة التسليم |
+| إدارة الزبون من Telegram Business | `owner_chat_actions.py` | زر «إدارة البوت» يفتح بطاقة خاصة للأونر. الرد على البطاقة يشغّل اختصارات الزبون المعتادة مثل قبض، دفع و`/link` ويبقي الأمر نفسه في الخاص |
 | متابعة الدخول | `login_assistance.py`, `supabase_login_assistance.sql`, `photo_intent.py` | إرشاد بعد التسليم وتمييز بريد/باسكي/كلمة مرور/مصادقة وحفظ المرحلة لكل زبون وحساب |
 | وضع الدوام | `work_hours_manager.py`, `supabase_work_hours.sql` | مرجع لوضع الدوام السابق، غير موصول بتشغيل البوت |
 | التقارير | `reports_manager.py`, `statistics_manager.py`, `statistics_data.py`, `statistics_engine.py`, `statistics_operations.py`, `statistics_export.py` | السجل، تفاصيل العمليات، الإحصائيات والفلاتر والتصدير |

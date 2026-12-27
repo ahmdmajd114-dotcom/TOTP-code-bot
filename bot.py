@@ -672,6 +672,8 @@ async def cmd_add_customer_credit(
     message = update.effective_message
     if message is None or update.effective_user is None or update.effective_user.id != OWNER_USER_ID:
         return
+    if await owner_chat_actions.handle_input(update, context):
+        return
     try:
         # الأمر إداري ومؤقت؛ نحذفه فوراً من محادثة الأونر
         # سواء نجح حفظ الرصيد بعده أم لا.
@@ -7242,7 +7244,7 @@ async def handle_totp_account_picker_callback(update: Update, context: ContextTy
     connection_id = getattr(
         query.message, "business_connection_id", None,
     ) or (await run_io(lambda: get_customer_business_connection_id(chat_id)))
-    if connection_id:
+    if getattr(query.message, "business_connection_id", None):
         try:
             await context.bot.delete_business_messages(
                 business_connection_id=connection_id,
@@ -7488,24 +7490,30 @@ async def add_private_account(
         )
 
 
-async def handle_owner_command(update: Update, context: ContextTypes.DEFAULT_TYPE, chat_id: int, text: str, bm=None) -> bool:
+async def handle_owner_command(update: Update, context: ContextTypes.DEFAULT_TYPE, chat_id: int, text: str, bm=None, *, private=False) -> bool:
     """يعالج أوامر الأونر: /addaccount، /addprivate، /link، /resetcode، وAC."""
 
-    if await start_managed_link(context,bm,chat_id,text):
+    match = LINK_PATTERN.fullmatch(text.strip())
+    if private and match:
+        from account_delivery import open_delivery_request
+        if await open_delivery_request(
+            context, code=match[1], customer_id=chat_id,
+            customer_name=bm.chat.full_name or str(chat_id), business_id=bm.business_connection_id,
+            message_id=bm.message_id,
+        ):
+            return True
+    if not private and await start_managed_link(context,bm,chat_id,text):
         return True
-    if bm is not None and await financial_shortcut(context, bm, chat_id, text):
+    if bm is not None and await financial_shortcut(context, bm, chat_id, text, delete_command=not private):
         return True
     if text.strip() == "دين":
-        await handle_debt_shortcut(context, bm, chat_id)
+        await handle_debt_shortcut(context, None if private else bm, chat_id)
         return True
 
     if text.strip().lower() in {"راضي", "/satisfied"}:
         if bm is not None:
             try:
-                await context.bot.delete_business_messages(
-                    business_connection_id=bm.business_connection_id,
-                    message_ids=[bm.message_id],
-                )
+                await delete_owner_business_shortcut(context, bm, private=private)
             except Exception:
                 logger.warning("Could not delete satisfied shortcut for %s", chat_id)
             _saved, result_text = await owner_mark_feedback_positive(context, bm)
@@ -7525,17 +7533,14 @@ async def handle_owner_command(update: Update, context: ContextTypes.DEFAULT_TYP
         customer_username = bm.chat.username if bm is not None else fallback_username
         if bm is not None:
             try:
-                await context.bot.delete_business_messages(
-                    business_connection_id=bm.business_connection_id,
-                    message_ids=[bm.message_id],
-                )
+                await delete_owner_business_shortcut(context, bm, private=private)
             except Exception:
                 logger.warning("Could not delete /id shortcut for %s", chat_id)
         await context.bot.send_message(
             chat_id=OWNER_USER_ID,
             text=(f"🆔 معرف الزبون\n"
-                  f"الاسم: {customer_name}"
-                  + (f" (@{customer_username})" if customer_username else "")
+                  f"الاسم: {escape(customer_name)}"
+                  + (f" (@{escape(customer_username)})" if customer_username else "")
                   + f"\nchat_id: <code>{chat_id}</code>"),
             parse_mode="HTML",
         )
@@ -7546,6 +7551,21 @@ async def handle_owner_command(update: Update, context: ContextTypes.DEFAULT_TYP
     # دائماً معرف المحادثة الحالية حتى لا يُسجل الرصيد لشخص آخر بالخطأ.
     if text.strip().lower().startswith("/addcredit"):
         parts = text.strip().split()
+        if private:
+            args = parts[1:]
+            if len(args) >= 2 and all(re.fullmatch(r"[\d,]+", value) for value in args[:2]):
+                if int(args[0].replace(",", "")) != chat_id:
+                    raise FinanceError("معرّف الأمر يختلف عن زبون البطاقة. استخدم /addcredit 7000 وملاحظة اختيارية.")
+                args = args[1:]
+            if not args:
+                raise FinanceError("اكتب /addcredit 7000 وملاحظة اختيارية كرد على البطاقة.")
+            amount = financial_money(args[0])
+            if amount <= 0:
+                raise FinanceError("المبلغ لازم يكون أكبر من صفر.")
+            note = " ".join(args[1:]) or "تصحيح فرق دفعة سابقة"
+            from customer_balance_manager import start_credit_adjustment
+            await start_credit_adjustment(context, chat_id, amount, note)
+            return True
         numeric_parts = [part for part in parts[1:] if re.fullmatch(r"[\d,]+", part)]
         amount_text = None
         if numeric_parts:
@@ -7556,10 +7576,7 @@ async def handle_owner_command(update: Update, context: ContextTypes.DEFAULT_TYP
             amount = 0
         if bm is not None:
             try:
-                await context.bot.delete_business_messages(
-                    business_connection_id=bm.business_connection_id,
-                    message_ids=[bm.message_id],
-                )
+                await delete_owner_business_shortcut(context, bm, private=private)
             except Exception:
                 logger.warning("Could not delete business /addcredit command for %s", chat_id)
         if amount <= 0:
@@ -7605,23 +7622,27 @@ async def handle_owner_command(update: Update, context: ContextTypes.DEFAULT_TYP
         if selected_photo is not None:
             await handle_incoming_payment_photo(update, context, selected_photo, bypass_rate_limit=True)
             try:
-                await context.bot.delete_business_messages(
-                    business_connection_id=bm.business_connection_id,
-                    message_ids=[bm.message_id],
-                )
+                await delete_owner_business_shortcut(context, bm, private=private)
             except Exception:
                 logger.warning("Converted payment photo but could not delete AC shortcut for %s", chat_id)
-            await context.bot.send_message(chat_id=OWNER_USER_ID, text="✅ تم تحويل الصورة وحذف اختصار AC.")
+            await context.bot.send_message(chat_id=OWNER_USER_ID, text="✅ تم تحويل الصورة للمراجعة." if private else "✅ تم تحويل الصورة وحذف اختصار AC.")
         else:
             await context.bot.send_message(
                 chat_id=OWNER_USER_ID,
-                text="⚠️ ما لكيت صورة حديثة من هذا العميل. دز AC داخل محادثة فيها صورة عميل.",
+                text="⚠️ ما لكيت صورة محفوظة لهذا الزبون." if private else "⚠️ ما لكيت صورة حديثة من هذا العميل. دز AC داخل محادثة فيها صورة عميل.",
             )
         return True
 
     # /addprivate <secret> [label]
     # يُستخدم داخل محادثة الزبون نفسها. ينشئ حساب TOTP ويربطه فوراً بهذا
     # الزبون، ثم يفتح له مسار طلب الكود التلقائي.
+    explicit_private_target = PRIVATE_ADD_TARGET_PATTERN.fullmatch(text.strip()) if private else None
+    if explicit_private_target:
+        target_id, secret, label = explicit_private_target.groups()
+        if int(target_id) != chat_id:
+            raise FinanceError("معرّف الأمر يختلف عن زبون البطاقة.")
+        await add_private_account(context, chat_id, secret, label)
+        return True
     private_match = PRIVATE_ADD_PATTERN.match(text.strip())
     if private_match:
         secret, label = private_match.groups()
@@ -7828,10 +7849,7 @@ async def handle_owner_command(update: Update, context: ContextTypes.DEFAULT_TYP
         # العميل بعد نجاح الربط.
         if bm is not None:
             try:
-                await context.bot.delete_business_messages(
-                    business_connection_id=bm.business_connection_id,
-                    message_ids=[bm.message_id],
-                )
+                await delete_owner_business_shortcut(context, bm, private=private)
             except Exception:
                 logger.warning("Linked customer but could not delete /link shortcut for %s", chat_id)
         return True
@@ -10525,6 +10543,8 @@ async def on_owner_private_message(update: Update, context: ContextTypes.DEFAULT
     يدوياً، فلو تسجيل دين، أزرار لوحة المفاتيح الثابتة، أو فلو إضافة
     حساب تفاعلي.
     """
+    if await owner_chat_actions.handle_input(update, context):
+        return
     if await handle_teaching_message(update, context):
         return
     message = update.message
@@ -10545,8 +10565,6 @@ async def on_owner_private_message(update: Update, context: ContextTypes.DEFAULT
             return
     # أزرار الإدارة الرئيسية تأخذ الأولوية على أي وضع إدخال قديم.
     if await handle_reply_keyboard_button(update, context):
-        return
-    if await owner_chat_actions.handle_input(update, context):
         return
     if await handle_delivery_admin_input(update,context):
         return
@@ -11481,7 +11499,7 @@ def get_latest_customer_text_for_owner_shortcut(chat_id: int) -> str:
 
 
 async def send_owner_conversation_shortcut(
-    context, bm, shortcut: str, customer_text: str | None = None,
+    context, bm, shortcut: str, customer_text: str | None = None, *, delete_command=True,
 ) -> bool:
     """يرسل اختصاري س للتحية وع للشكر، ثم يحذف حرف الاختصار من المحادثة."""
     chat_id = bm.chat.id
@@ -11501,10 +11519,7 @@ async def send_owner_conversation_shortcut(
             chat_id=chat_id,
             text=reply,
         )
-        await context.bot.delete_business_messages(
-            business_connection_id=bm.business_connection_id,
-            message_ids=[bm.message_id],
-        )
+        await delete_owner_business_shortcut(context, bm, private=not delete_command)
         return True
     except Exception:
         logger.exception("Failed to send owner shortcut %s for %s", shortcut, chat_id)
@@ -11607,6 +11622,160 @@ def queue_customer_text_batch(
         len(parts),
         delay,
     )
+
+
+
+async def delete_owner_business_shortcut(context, bm, *, private):
+    if not private:
+        await context.bot.delete_business_messages(
+            business_connection_id=bm.business_connection_id, message_ids=[bm.message_id],
+        )
+
+
+async def dispatch_customer_owner_shortcut(update, context, bm, text, *, private=False, shortcut_customer_text=None):
+    """Run the same owner shortcuts from the Business chat or a private customer card."""
+    chat_id = bm.chat.id
+    customer_name = bm.chat.full_name or bm.chat.first_name or "غير معروف"
+    customer_username = bm.chat.username
+    shortcut = text.strip()
+    # اختصارات يدوية س/ع: تتعرف على آخر رسالة زبون بلا حاجة للرد عليها.
+    if shortcut in {"س", "ع"}:
+        await send_owner_conversation_shortcut(
+            context, bm, shortcut, shortcut_customer_text, delete_command=not private,
+        )
+        return True
+    # اختصار الأونر «دين» داخل نفس محادثة الزبون يفتح بطاقة دين
+    # جاهزة باسمه؛ لا يحتاج ينسخ chat_id أو يخرج لمحادثة البوت.
+    if await financial_shortcut(context, bm, chat_id, text, customer_name, delete_command=not private):
+        return True
+    if text.strip() == "دين":
+        await handle_debt_shortcut(context, None if private else bm, chat_id, customer_name, customer_username)
+        return True
+    # اختصار المالك: «دفع» أو «طرق الدفع» وحدها تستبدل برسالة فيها
+    # الطرق المفعلة حالياً من لوحة التحكم، فلا يحتاج ينسخها كل مرة.
+    if is_owner_payment_shortcut(text):
+        payment_text = format_customer_payment_methods((await run_io(lambda: get_payment_methods())))
+        if not payment_text:
+            await context.bot.send_message(
+                chat_id=OWNER_USER_ID,
+                text="⚠️ ماكو طرق دفع مفعّلة حالياً. فعّل أو أضف طريقة من زر «💳 طرق الدفع» بالبـوت.",
+            )
+            return True
+        try:
+            await context.bot.send_message(
+                business_connection_id=bm.business_connection_id,
+                chat_id=chat_id,
+                text=payment_text,
+            )
+        except Exception:
+            logger.exception("Failed to send owner-requested payment methods to %s", chat_id)
+            await context.bot.send_message(
+                chat_id=OWNER_USER_ID,
+                text=f"⚠️ تعذر إرسال طرق الدفع للزبون ({chat_id}).",
+            )
+            return True
+        try:
+            # نخفي كلمة الاختصار من الزبون بعد نجاح إرسال التفاصيل.
+            await delete_owner_business_shortcut(context, bm, private=private)
+        except Exception:
+            # الإرسال نجح؛ فشل الحذف لا يجب أن يعيد إرسال الطرق أو
+            # يوهم المالك أن العملية كلها فشلت.
+            logger.warning("Sent payment methods but could not delete owner shortcut for %s", chat_id)
+        return True
+    # «حسابات» يعرض للأونر حسابات هذا الزبون ليختار مصدر الكود
+    # يدوياً. القائمة نفسها تُحذف بعد الاختيار.
+    if text.strip() in {"حسابات", "الحسابات"}:
+        picker = (await run_io(lambda: build_totp_account_picker(chat_id, owner=True)))
+        if picker is None:
+            await context.bot.send_message(
+                chat_id=OWNER_USER_ID,
+                text=f"⚠️ هذا الزبون ما عنده أكثر من حساب للاختيار ({chat_id}).",
+            )
+            return True
+        try:
+            await context.bot.send_message(
+                business_connection_id=None if private else bm.business_connection_id,
+                chat_id=OWNER_USER_ID if private else chat_id,
+                text="اختَر الحساب الذي تريد إرسال الكود منه:",
+                reply_markup=picker,
+            )
+            await delete_owner_business_shortcut(context, bm, private=private)
+        except Exception:
+            logger.exception("Failed to show owner TOTP accounts for %s", chat_id)
+            await context.bot.send_message(
+                chat_id=OWNER_USER_ID,
+                text=f"⚠️ تعذر عرض حسابات الزبون ({chat_id}).",
+            )
+        return True
+    # اختصار المالك: كلمة «كود» وحدها داخل محادثة زبون مربوط ترسل
+    # الكود فوراً لذلك الزبون. أي صياغة أطول لا تدخل بهذا المسار.
+    if text.strip() == "كود":
+        try:
+            # نخفي أمر المالك فوراً، بغض النظر عن نجاح
+            # العثور على الحساب أو إرسال الكود بعده.
+            await delete_owner_business_shortcut(context, bm, private=private)
+        except Exception:
+            logger.warning("Could not delete owner code shortcut for %s", chat_id)
+        linked_account = (await run_io(lambda: get_secret_for_chat(chat_id)))
+        if linked_account is None:
+            await context.bot.send_message(
+                chat_id=OWNER_USER_ID,
+                text=f"⚠️ ماكو حساب مرتبط بهذا الزبون ({chat_id}).",
+            )
+            return True
+        if not private:
+            await human_like_code_reply_sequence(
+                context, chat_id, bm.business_connection_id, bm.message_id
+            )
+        code = await generate_current_totp_code_for_chat(chat_id)
+        if not code:
+            return True
+        try:
+            await context.bot.send_message(
+                business_connection_id=bm.business_connection_id,
+                chat_id=chat_id,
+                text=code,
+            )
+        except Exception:
+            logger.exception("Failed to send owner-requested code to %s", chat_id)
+            await context.bot.send_message(
+                chat_id=OWNER_USER_ID,
+                text=f"⚠️ تعذر إرسال الكود للزبون ({chat_id}).",
+            )
+            return True
+        return True
+    # اختصارات المنتجات: «ج» يختار ChatGPT، وأي منتج آخر يحتاج اسمه
+    # أو أحد أسمائه البديلة كاملاً كما هو مسجل في مركز التحكم.
+    product = find_owner_catalog_shortcut(text, (await run_io(lambda: get_catalog_products())))
+    if product:
+        product_reply = format_customer_catalog_reply(
+            product, (await run_io(lambda: get_catalog_plans(str(product["id"]))))
+        )
+        if not product_reply:
+            await context.bot.send_message(
+                chat_id=OWNER_USER_ID,
+                text=f"⚠️ المنتج «{product['name']}» ما عنده باقات مفعّلة لإرسالها للزبون.",
+            )
+            return True
+        try:
+            await context.bot.send_message(
+                business_connection_id=bm.business_connection_id,
+                chat_id=chat_id,
+                text=product_reply,
+            )
+        except Exception:
+            logger.exception("Failed to send owner-requested catalog product to %s", chat_id)
+            await context.bot.send_message(
+                chat_id=OWNER_USER_ID,
+                text=f"⚠️ تعذر إرسال باقات «{product['name']}» للزبون ({chat_id}).",
+            )
+            return True
+        try:
+            await delete_owner_business_shortcut(context, bm, private=private)
+        except Exception:
+            logger.warning("Sent catalog product but could not delete owner shortcut for %s", chat_id)
+        return True
+    return await handle_owner_command(update, context, chat_id, text, bm=bm, private=private)
 
 
 async def on_business_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -11811,155 +11980,9 @@ async def on_business_message(update: Update, context: ContextTypes.DEFAULT_TYPE
             if shortcut in {"س", "ع"} else None
         )
         await mark_owner_took_over_customer_chat(chat_id,owner_reply_target)
-        # اختصارات يدوية س/ع: تتعرف على آخر رسالة زبون بلا حاجة للرد عليها.
-        if shortcut in {"س", "ع"}:
-            await send_owner_conversation_shortcut(
-                context, bm, shortcut, shortcut_customer_text,
-            )
-            return
-        # اختصار الأونر «دين» داخل نفس محادثة الزبون يفتح بطاقة دين
-        # جاهزة باسمه؛ لا يحتاج ينسخ chat_id أو يخرج لمحادثة البوت.
-        if await financial_shortcut(context, bm, chat_id, text, customer_name):
-            return
-        if text.strip() == "دين":
-            await handle_debt_shortcut(context, bm, chat_id, customer_name, customer_username)
-            return
-        # اختصار المالك: «دفع» أو «طرق الدفع» وحدها تستبدل برسالة فيها
-        # الطرق المفعلة حالياً من لوحة التحكم، فلا يحتاج ينسخها كل مرة.
-        if is_owner_payment_shortcut(text):
-            payment_text = format_customer_payment_methods((await run_io(lambda: get_payment_methods())))
-            if not payment_text:
-                await context.bot.send_message(
-                    chat_id=OWNER_USER_ID,
-                    text="⚠️ ماكو طرق دفع مفعّلة حالياً. فعّل أو أضف طريقة من زر «💳 طرق الدفع» بالبـوت.",
-                )
-                return
-            try:
-                await context.bot.send_message(
-                    business_connection_id=bm.business_connection_id,
-                    chat_id=chat_id,
-                    text=payment_text,
-                )
-            except Exception:
-                logger.exception("Failed to send owner-requested payment methods to %s", chat_id)
-                await context.bot.send_message(
-                    chat_id=OWNER_USER_ID,
-                    text=f"⚠️ تعذر إرسال طرق الدفع للزبون ({chat_id}).",
-                )
-                return
-            try:
-                # نخفي كلمة الاختصار من الزبون بعد نجاح إرسال التفاصيل.
-                await context.bot.delete_business_messages(
-                    business_connection_id=bm.business_connection_id,
-                    message_ids=[bm.message_id],
-                )
-            except Exception:
-                # الإرسال نجح؛ فشل الحذف لا يجب أن يعيد إرسال الطرق أو
-                # يوهم المالك أن العملية كلها فشلت.
-                logger.warning("Sent payment methods but could not delete owner shortcut for %s", chat_id)
-            return
-        # «حسابات» يعرض للأونر حسابات هذا الزبون ليختار مصدر الكود
-        # يدوياً. القائمة نفسها تُحذف بعد الاختيار.
-        if text.strip() in {"حسابات", "الحسابات"}:
-            picker = (await run_io(lambda: build_totp_account_picker(chat_id, owner=True)))
-            if picker is None:
-                await context.bot.send_message(
-                    chat_id=OWNER_USER_ID,
-                    text=f"⚠️ هذا الزبون ما عنده أكثر من حساب للاختيار ({chat_id}).",
-                )
-                return
-            try:
-                await context.bot.send_message(
-                    business_connection_id=bm.business_connection_id,
-                    chat_id=chat_id,
-                    text="اختَر الحساب الذي تريد إرسال الكود منه:",
-                    reply_markup=picker,
-                )
-                await context.bot.delete_business_messages(
-                    business_connection_id=bm.business_connection_id,
-                    message_ids=[bm.message_id],
-                )
-            except Exception:
-                logger.exception("Failed to show owner TOTP accounts for %s", chat_id)
-                await context.bot.send_message(
-                    chat_id=OWNER_USER_ID,
-                    text=f"⚠️ تعذر عرض حسابات الزبون ({chat_id}).",
-                )
-            return
-        # اختصار المالك: كلمة «كود» وحدها داخل محادثة زبون مربوط ترسل
-        # الكود فوراً لذلك الزبون. أي صياغة أطول لا تدخل بهذا المسار.
-        if text.strip() == "كود":
-            try:
-                # نخفي أمر المالك فوراً، بغض النظر عن نجاح
-                # العثور على الحساب أو إرسال الكود بعده.
-                await context.bot.delete_business_messages(
-                    business_connection_id=bm.business_connection_id,
-                    message_ids=[bm.message_id],
-                )
-            except Exception:
-                logger.warning("Could not delete owner code shortcut for %s", chat_id)
-            linked_account = (await run_io(lambda: get_secret_for_chat(chat_id)))
-            if linked_account is None:
-                await context.bot.send_message(
-                    chat_id=OWNER_USER_ID,
-                    text=f"⚠️ ماكو حساب مرتبط بهذا الزبون ({chat_id}).",
-                )
-                return
-            await human_like_code_reply_sequence(
-                context, chat_id, bm.business_connection_id, bm.message_id
-            )
-            code = await generate_current_totp_code_for_chat(chat_id)
-            if not code:
-                return
-            try:
-                await context.bot.send_message(
-                    business_connection_id=bm.business_connection_id,
-                    chat_id=chat_id,
-                    text=code,
-                )
-            except Exception:
-                logger.exception("Failed to send owner-requested code to %s", chat_id)
-                await context.bot.send_message(
-                    chat_id=OWNER_USER_ID,
-                    text=f"⚠️ تعذر إرسال الكود للزبون ({chat_id}).",
-                )
-                return
-            return
-        # اختصارات المنتجات: «ج» يختار ChatGPT، وأي منتج آخر يحتاج اسمه
-        # أو أحد أسمائه البديلة كاملاً كما هو مسجل في مركز التحكم.
-        product = find_owner_catalog_shortcut(text, (await run_io(lambda: get_catalog_products())))
-        if product:
-            product_reply = format_customer_catalog_reply(
-                product, (await run_io(lambda: get_catalog_plans(str(product["id"]))))
-            )
-            if not product_reply:
-                await context.bot.send_message(
-                    chat_id=OWNER_USER_ID,
-                    text=f"⚠️ المنتج «{product['name']}» ما عنده باقات مفعّلة لإرسالها للزبون.",
-                )
-                return
-            try:
-                await context.bot.send_message(
-                    business_connection_id=bm.business_connection_id,
-                    chat_id=chat_id,
-                    text=product_reply,
-                )
-            except Exception:
-                logger.exception("Failed to send owner-requested catalog product to %s", chat_id)
-                await context.bot.send_message(
-                    chat_id=OWNER_USER_ID,
-                    text=f"⚠️ تعذر إرسال باقات «{product['name']}» للزبون ({chat_id}).",
-                )
-                return
-            try:
-                await context.bot.delete_business_messages(
-                    business_connection_id=bm.business_connection_id,
-                    message_ids=[bm.message_id],
-                )
-            except Exception:
-                logger.warning("Sent catalog product but could not delete owner shortcut for %s", chat_id)
-            return
-        handled = await handle_owner_command(update, context, chat_id, text, bm=bm)
+        handled = await dispatch_customer_owner_shortcut(
+            update, context, bm, text, shortcut_customer_text=shortcut_customer_text,
+        )
         if not handled:
             # ردود الأونر الحقيقية هي أهم مصدر للتعلم. الأوامر لا نؤرشفها
             # حتى لا تتحول إلى أمثلة أسلوب أو تدخل بسياق الزبون.
@@ -12553,7 +12576,7 @@ def main() -> None:
         support_url=CATALOG_SUPPORT_URL,
         channel_url="https://t.me/mediflowsubs",
     ))
-    owner_chat_actions.configure(owner_chat_actions.OwnerChatServices(owner_id=OWNER_USER_ID, client=supabase))
+    owner_chat_actions.configure(owner_chat_actions.OwnerChatServices(owner_id=OWNER_USER_ID, client=supabase, dispatch=dispatch_customer_owner_shortcut))
     configure_financial_debts(active=finance_active, records=financial_debt_records, post=post_debt,
                               repay=financial_repay, change_cancellation=change_debt_cancellation)
     configure_login(LoginServices(client=supabase,owner_id=OWNER_USER_ID,

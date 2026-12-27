@@ -1,4 +1,6 @@
+import ast
 import unittest
+from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch
 
@@ -46,3 +48,58 @@ class OwnerChatTests(unittest.IsolatedAsyncioTestCase):
             review.assert_awaited_once_with(self.context, code='00008', customer_id=1234,
                 customer_name='Test Customer', business_id='business', message_id=-(2**60 + 44))
             self.assertNotIn(actions.PENDING, self.context.user_data)
+
+    async def test_shortcut_targets_replied_customer_card_with_other_delivery_pending(self):
+        self.context.bot = NS(id=9)
+        self.context.user_data[actions.PENDING] = {'chat_id': 5678, 'prompt_id': 42}
+        self.message.text = 'قبض'
+        self.message.message_id = 44
+        self.message.reply_to_message = NS(
+            message_id=41, from_user=NS(id=9),
+            text='إدارة الزبون\nTest Customer\nمعرّف تليگرام 1234',
+        )
+        dispatch = AsyncMock(return_value=True)
+        with patch.object(actions, '_services', NS(owner_id=7, dispatch=dispatch)), patch.object(
+            actions, '_customer', return_value=self.customer,
+        ) as read:
+            self.assertTrue(await actions.handle_input(self.update, self.context))
+            read.assert_called_once_with(1234)
+            self.message.reply_to_message.from_user.id = 7
+            self.assertFalse(await actions.handle_input(self.update, self.context))
+        dispatch.assert_awaited_once()
+        target = dispatch.await_args.args[2]
+        self.assertEqual(target.chat.id, 1234)
+        self.assertEqual(target.business_connection_id, 'business')
+        self.assertEqual(dispatch.await_args.args[3], 'قبض')
+        self.assertEqual(dispatch.await_args.kwargs, {'private': True})
+        self.assertEqual(self.context.user_data[actions.PENDING]['chat_id'], 5678)
+
+    async def test_private_payment_methods_send_details_without_deleting_business_message(self):
+        bot_path = Path(__file__).resolve().parents[1] / 'bot.py'
+        names = {'dispatch_customer_owner_shortcut', 'delete_owner_business_shortcut'}
+        source = ast.parse(bot_path.read_text(encoding='utf-8'))
+        functions = ast.Module(
+            body=[node for node in source.body if getattr(node, 'name', None) in names],
+            type_ignores=[],
+        )
+        namespace = {
+            'financial_shortcut': AsyncMock(return_value=False),
+            'is_owner_payment_shortcut': lambda text: text == 'دفع',
+            'get_payment_methods': lambda: ['method'],
+            'format_customer_payment_methods': lambda methods: 'Payment details',
+            'run_io': actions.run_io,
+        }
+        exec(compile(functions, str(bot_path), 'exec'), namespace)
+        self.context.bot = NS(send_message=AsyncMock(), delete_business_messages=AsyncMock())
+        target = NS(chat=NS(id=1234, full_name='Test Customer', username=None),
+                    business_connection_id='business', message_id=44)
+        dispatch = namespace['dispatch_customer_owner_shortcut']
+        self.assertTrue(await dispatch(self.update, self.context, target, 'دفع', private=True))
+        self.context.bot.send_message.assert_awaited_once_with(
+            chat_id=1234, business_connection_id='business', text='Payment details',
+        )
+        self.context.bot.delete_business_messages.assert_not_awaited()
+        self.assertTrue(await dispatch(self.update, self.context, target, 'دفع'))
+        self.context.bot.delete_business_messages.assert_awaited_once_with(
+            business_connection_id='business', message_ids=[44],
+        )

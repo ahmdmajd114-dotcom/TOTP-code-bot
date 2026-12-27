@@ -2,6 +2,8 @@
 from dataclasses import dataclass
 import logging
 import re
+from types import SimpleNamespace
+from typing import Callable
 
 from account_delivery import open_delivery_request
 from debt_manager import cancel_debt_input, start_debt_for_customer
@@ -16,6 +18,8 @@ logger = logging.getLogger(__name__)
 START = re.compile(r"bizChat([1-9][0-9]{0,15})")
 CALLBACK = re.compile(r"managechat:(income|debt|expense|delivery):([1-9][0-9]{0,15})")
 PENDING = "manage_chat_delivery"
+CARD_TITLE = "إدارة الزبون"
+CARD_ID = re.compile(r"معرّف تليگرام ([1-9][0-9]{0,15})")
 ACTIONS = {"income": "💵 قبض", "debt": "💳 دين", "expense": "💸 صرف",
            "delivery": "🔗 تسليم أو استبدال حساب"}
 
@@ -24,6 +28,7 @@ ACTIONS = {"income": "💵 قبض", "debt": "💳 دين", "expense": "💸 صر
 class OwnerChatServices:
     owner_id: int
     client: object
+    dispatch: Callable
 
 
 _services = None
@@ -70,7 +75,8 @@ async def handle_start(update, context):
         username = customer.get("username")
         handle = f" (@{username})" if username else ""
         await update.message.reply_text(
-            f"إدارة الزبون\n{_name(customer)}{handle}\nمعرّف تليگرام {chat_id}",
+            f"{CARD_TITLE}\n{_name(customer)}{handle}\n"
+            f"تگدر ترد على البطاقة باختصارك المعتاد.\nمعرّف تليگرام {chat_id}",
             reply_markup=keyboard([
                 [(ACTIONS[action], f"managechat:{action}:{chat_id}") for action in ("income", "debt", "expense")],
                 [(ACTIONS["delivery"], f"managechat:delivery:{chat_id}")],
@@ -127,11 +133,13 @@ async def handle_callback(update, context):
 async def handle_input(update, context):
     pending = context.user_data.get(PENDING)
     message = update.message
-    if not pending or not _owner_private(update) or not message or not message.text:
+    if not _owner_private(update) or not message or not message.text:
         return False
-    reply = message.reply_to_message
-    if not reply or reply.message_id != pending["prompt_id"]:
+    reply = getattr(message, "reply_to_message", None)
+    if not reply:
         return False
+    if not pending or reply.message_id != pending["prompt_id"]:
+        return await _handle_card_reply(update, context, message, reply)
     code = message.text.strip()
     if not re.fullmatch(r"[A-Za-z0-9_-]{4,40}", code):
         await message.reply_text("اكتب رمز الحساب وحده كرد على الطلب.")
@@ -154,4 +162,34 @@ async def handle_input(update, context):
     except Exception:
         logger.exception("Could not open delivery from private Business customer card")
         await message.reply_text("تعذر فتح مراجعة التسليم. أعد المحاولة من بطاقة الزبون.")
+    return True
+
+
+async def _handle_card_reply(update, context, message, reply):
+    author = getattr(reply, "from_user", None)
+    if not author or author.id != context.bot.id:
+        return False
+    lines = (getattr(reply, "text", None) or "").splitlines()
+    if len(lines) < 3 or lines[0] != CARD_TITLE:
+        return False
+    match = CARD_ID.fullmatch(lines[-1])
+    if not match:
+        return False
+    chat_id = int(match[1])
+    try:
+        customer = await run_io(_customer, chat_id)
+        target = SimpleNamespace(
+            chat=SimpleNamespace(id=chat_id, full_name=_name(customer), first_name=None,
+                                 username=customer.get("username")),
+            business_connection_id=customer["business_connection_id"],
+            message_id=-(2**60 + message.message_id),
+            reply_to_message=None,
+        )
+        if not await _services.dispatch(update, context, target, message.text, private=True):
+            await message.reply_text("ما تعرّفت على الاختصار. استخدم أزرار البطاقة أو اكتب أحد أوامرك المعتادة.")
+    except FinanceError as exc:
+        await message.reply_text(str(exc))
+    except Exception:
+        logger.exception("Could not run private customer shortcut")
+        await message.reply_text("تعذر تنفيذ الأمر. راجع البطاقة قبل إعادة المحاولة.")
     return True
