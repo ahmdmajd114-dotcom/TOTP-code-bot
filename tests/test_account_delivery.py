@@ -65,6 +65,47 @@ class TemplateTests(unittest.TestCase):
         finally:ad._services=old
 
 
+class DeliveryFundingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_discounted_and_manually_accepted_payments(self):
+        request_id = str(uuid.uuid4())
+        plan_id = str(uuid.uuid4())
+        option = dict(plan_id=plan_id, product_id='gpt', plan_name='Month', allocated=8000)
+        payment = dict(id='PAY-1', available=6400, sales=6400, payload={})
+        state = dict(funding_id=payment['id'], step='plan', mode='new')
+        request = dict(id=request_id, revision=1, state=state)
+        data = dict(request=request, funding=[payment])
+        query = SimpleNamespace(from_user=SimpleNamespace(id=7), answer=AsyncMock(), message=AsyncMock())
+        context = SimpleNamespace(user_data={})
+
+        def save(action, **fields):
+            if action == 'edit':
+                request.update(state=fields['state'], revision=request['revision']+1)
+            return data
+
+        with patch.object(ad, '_services', SimpleNamespace(owner_id=7)), patch.object(ad, 'rpc', side_effect=save), patch.object(ad, 'catalog_options', return_value=[option]), patch.object(ad, 'show_card', new_callable=AsyncMock):
+            async def click(action):
+                query.data = f"dl:{ad.compact(request_id)}:{request['revision']}:{action}"
+                await ad.handle_delivery_callback(SimpleNamespace(callback_query=query), context)
+
+            plan_action = 'plan_'+ad.compact(plan_id)
+            await click(plan_action)
+            self.assertEqual(request['state']['step'], 'accept_amount')
+            payment['available'] = 6000
+            await click('accept_amount')
+            self.assertEqual(request['state']['step'], 'accept_amount')
+            payment['available'] = 6400
+            await click('accept_amount')
+            self.assertEqual(request['state']['step'], 'summary')
+            self.assertEqual(request['state']['allocated'], 6400)
+            self.assertEqual(request['state']['funding_id'], 'PAY-1')
+
+            request['state'] = state
+            payment['payload'] = dict(codero_code='demo_medbox.codero', product_id='gpt', plan_id=plan_id)
+            await click(plan_action)
+            self.assertEqual(request['state']['step'], 'summary')
+            self.assertEqual(request['state']['allocated'], 6400)
+            self.assertEqual(ad.payment_plan_options([{**option, 'plan_id':'other'}], payment), [])
+
 @unittest.skipUnless(os.environ.get('ACCOUNT_DELIVERY_TEST_DSN'),'Local delivery database required')
 class DeliverySQLTests(unittest.TestCase):
     def sql(self,sql,ok=True):
@@ -152,6 +193,16 @@ class DeliverySQLTests(unittest.TestCase):
         self.call('cancel',id=rid)
         result=self.call('reserve',id=self.prepare(customer=self.customer+1,seats=3)['request']['id'])
         self.assertEqual(result['request']['status'],'reserved')
+    def test_smaller_approved_payment_funds_delivery_without_creating_debt(self):
+        funding = self.sale(amount=6400)
+        data = self.prepare(funding=funding)
+        data = self.select(data, **{**data['request']['state'], 'allocated': 6400})
+        finished = self.finish(data)
+        self.assertEqual(finished['request']['status'], 'complete')
+        self.assertEqual(self.sql(f"select allocated from delivery_periods where owner_id={self.owner} and funding_id='{funding}'"), '6400')
+        self.assertEqual(self.sql(f"select count(*) from finance_debts where owner_id={self.owner}"), '0')
+        self.assertEqual(self.sql(f"select count(*) from finance_operations where owner_id={self.owner} and kind<>'opening'"), '1')
+
     def test_payment_allocation_cannot_be_reused(self):
         funding=self.sale();self.finish(self.prepare(funding=funding))
         d=self.prepare(funding=funding);self.call('reserve',id=d['request']['id'],ok=False)

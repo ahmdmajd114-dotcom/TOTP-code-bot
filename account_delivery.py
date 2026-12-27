@@ -151,6 +151,31 @@ def catalog_options():
     return result
 
 
+def payment_plan_options(plans, payment):
+    """Match a Codero receipt to the exact plan recorded at checkout."""
+    receipt = payment['payload'] if payment else {}
+    if not receipt.get('codero_code'):
+        return plans
+    paid = int(payment['sales'])
+    return [
+        {**plan, 'allocated': paid}
+        for plan in plans
+        if paid > 0 and paid <= payment['available']
+        and plan['plan_id'] == receipt.get('plan_id')
+        and plan['product_id'] == receipt.get('product_id')
+    ]
+
+
+def selected_payment(state, funding):
+    funding_id = state.get('funding_id')
+    if funding_id == 'debt':
+        return None
+    payment = next((item for item in funding if item['id'] == funding_id), None)
+    if not payment or payment['available'] <= 0:
+        raise FinanceError('الدفعة ما بيها مبلغ متاح. ارجع واختَر الدفعة من جديد.')
+    return payment
+
+
 async def show_card(message,context,data):
     r=data['request'];state=r['state'];status=r['status'];a=data['account'];occ=data['occupancy']
     text=f"🔗 تسليم ChatGPT\nالزبون: {r['customer_name']} ({r['customer_id']})\nالحساب: {a['email']}\nالسعة: {a['capacity']} | مشغول: {occ['seats']} | محجوز: {occ['held']}\nأشخاص مرتبطون: {occ['people']}"
@@ -203,7 +228,21 @@ async def show_card(message,context,data):
             rows.append([('💳 تسجيل دين صريح عند التثبيت','debt')])
         elif step=='plan':
             text+='\nاختر الباقة والمدة:'
-            for p in await run_io(catalog_options):rows.append([(f"{p['plan_name']} — {p['allocated']:,}",'plan_'+compact(p['plan_id']))])
+            try:
+                payment = selected_payment(state, data['funding'])
+            except FinanceError as exc:
+                text += f'\n{exc}'
+            else:
+                options = payment_plan_options(await run_io(catalog_options), payment)
+                if not options:
+                    text += '\nباقة الدفعة غير متاحة. ارجع وراجع الدفعة والباقة.'
+                for p in options:
+                    rows.append([(f"{p['plan_name']} — {p['allocated']:,}", 'plan_'+compact(p['plan_id']))])
+        elif step=='accept_amount':
+            text += (f"\nالباقة: {state['plan_name']} | سعرها {state['catalog_price']:,} د.ع"
+                     f"\nالمبلغ المتاح بالدفعة {state['available']:,} د.ع."
+                     "\nتريد تعتمد المبلغ المتاح وتكمّل تسليم الباقة؟")
+            rows = [[('اعتماد المبلغ المتاح','accept_amount')]]
         elif step in ('days','payer','seats'):
             text+='\n'+{'days':'اكتب مدة التعويض بالأيام (1 إلى 3650).','payer':'اكتب chat_id المشتري؛ المستفيد يبقى الزبون الحالي.','seats':'اكتب عدد المقاعد لهذا الاشتراك (1 إلى 20).'}[step]
             context.user_data['delivery_input']={'id':r['id'],'revision':r['revision'],'step':step}
@@ -238,7 +277,7 @@ async def start_link(context,bm,chat_id,text):
         state={'mode':'new','step':'funding','seats':1,'payer_id':chat_id}
         eligible=[f for f in data['funding'] if f['available']>0 and _services.is_chatgpt(f.get('product'))]
         if len(eligible)==1:
-            f=eligible[0];plans=await run_io(catalog_options)
+            f=eligible[0];plans=payment_plan_options(await run_io(catalog_options), f)
             matching=[p for p in plans if p['plan_id']==f['payload'].get('plan_id') and p['allocated']<=f['available']]
             if not matching:matching=[p for p in plans if p['allocated']==f['available']]
             if len(matching)==1:state.update(matching[0],funding_id=f['id'],available=f['available'],step='summary')
@@ -373,9 +412,21 @@ async def handle_delivery_callback(update,context):
                 state.update(funding_id=f['id'],available=f['available'],step='plan')
             elif action=='debt':state.update(funding_id='debt',step='plan')
             elif action.startswith('plan_'):
-                options=await run_io(catalog_options)
-                plan=next(p for p in options if compact(p['plan_id'])==action[5:]);state.update(plan,step='summary')
-                if state['funding_id']!='debt' and state['allocated']>state['available']:raise FinanceError('قيمة الباقة أعلى من المتاح بالدفعة؛ راجع المالية أو اختر تسجيل دين صريح.')
+                payment = selected_payment(state, data['funding'])
+                options = payment_plan_options(await run_io(catalog_options), payment)
+                plan = next((p for p in options if compact(p['plan_id']) == action[5:]), None)
+                if not plan:
+                    raise FinanceError('الباقة ما عادت متاحة لهذه الدفعة. راجع الاختيار.')
+                state.update(plan, step='summary')
+                if payment and plan['allocated'] > payment['available']:
+                    state.update(available=payment['available'], catalog_price=plan['allocated'], step='accept_amount')
+            elif action == 'accept_amount':
+                if previous != 'accept_amount':
+                    raise FinanceError('افتح مراجعة المبلغ من جديد.')
+                payment = selected_payment(state, data['funding'])
+                if not payment or payment['available'] != state['available']:
+                    raise FinanceError('المبلغ المتاح تغيّر. ارجع وراجع الدفعة.')
+                state.update(allocated=payment['available'], step='summary')
             elif action in ('days','payer','seats'):state['step']=action
             elif action=='back':state['step']=state.get('history',['purpose'])[-1] if state.get('history') else 'purpose';state['history']=state.get('history',[])[:-1]
             else:raise FinanceError('خيار غير معروف.')

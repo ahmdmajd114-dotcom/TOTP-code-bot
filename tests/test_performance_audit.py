@@ -74,7 +74,7 @@ class DeliveryPerformanceTests(unittest.IsolatedAsyncioTestCase):
         loop=asyncio.get_running_loop();started=asyncio.Event();release=threading.Event()
         def read_plans():
             loop.call_soon_threadsafe(started.set);release.wait(3);return []
-        data={'request':{'id':'r','customer_name':'customer','customer_id':1,'state':{'step':'plan'},'status':'draft'},
+        data={'request':{'id':'r','customer_name':'customer','customer_id':1,'state':{'step':'plan','funding_id':'debt'},'status':'draft'},'funding':[],
               'account':{'email':'test@example.com','capacity':2},'occupancy':{'seats':0,'held':0,'people':0,'unreviewed':0}}
         with patch.object(delivery,'catalog_options',side_effect=read_plans),patch.object(delivery,'markups',return_value=None):
             message=SimpleNamespace(reply_text=AsyncMock());context=SimpleNamespace(user_data={})
