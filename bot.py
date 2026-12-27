@@ -11514,6 +11514,9 @@ async def send_owner_conversation_shortcut(
     else:
         return False
     try:
+        if not delete_command:
+            await owner_chat_actions.send_customer_text(context, bm, reply, include_draft=True)
+            return True
         await context.bot.send_message(
             business_connection_id=bm.business_connection_id,
             chat_id=chat_id,
@@ -11662,6 +11665,9 @@ async def dispatch_customer_owner_shortcut(update, context, bm, text, *, private
             )
             return True
         try:
+            if private:
+                await owner_chat_actions.send_customer_text(context, bm, payment_text, include_draft=True)
+                return True
             await context.bot.send_message(
                 business_connection_id=bm.business_connection_id,
                 chat_id=chat_id,
@@ -11731,6 +11737,9 @@ async def dispatch_customer_owner_shortcut(update, context, bm, text, *, private
         if not code:
             return True
         try:
+            if private:
+                await owner_chat_actions.send_customer_text(context, bm, code)
+                return True
             await context.bot.send_message(
                 business_connection_id=bm.business_connection_id,
                 chat_id=chat_id,
@@ -11758,6 +11767,9 @@ async def dispatch_customer_owner_shortcut(update, context, bm, text, *, private
             )
             return True
         try:
+            if private:
+                await owner_chat_actions.send_customer_text(context, bm, product_reply, include_draft=True)
+                return True
             await context.bot.send_message(
                 business_connection_id=bm.business_connection_id,
                 chat_id=chat_id,
@@ -12576,7 +12588,10 @@ def main() -> None:
         support_url=CATALOG_SUPPORT_URL,
         channel_url="https://t.me/mediflowsubs",
     ))
-    owner_chat_actions.configure(owner_chat_actions.OwnerChatServices(owner_id=OWNER_USER_ID, client=supabase, dispatch=dispatch_customer_owner_shortcut))
+    owner_chat_actions.configure(owner_chat_actions.OwnerChatServices(
+        owner_id=OWNER_USER_ID, client=supabase, dispatch=dispatch_customer_owner_shortcut,
+        current_connection=get_current_business_connection_id,
+    ))
     configure_financial_debts(active=finance_active, records=financial_debt_records, post=post_debt,
                               repay=financial_repay, change_cancellation=change_debt_cancellation)
     configure_login(LoginServices(client=supabase,owner_id=OWNER_USER_ID,

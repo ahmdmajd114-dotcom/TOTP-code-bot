@@ -29,6 +29,7 @@ class OwnerChatServices:
     owner_id: int
     client: object
     dispatch: Callable
+    current_connection: Callable
 
 
 _services = None
@@ -59,6 +60,55 @@ def _customer(chat_id):
 
 def _name(customer):
     return customer.get("display_name") or "زبون"
+
+
+def _business_send_error(exc):
+    message = str(exc).lower().replace("_", " ")
+    if any(reason in message for reason in (
+        "business connection invalid", "business connection not found", "business connection is not available",
+        "business connection is not active", "business connection is disabled",
+    )):
+        return "connection"
+    if "business peer usage missing" in message:
+        return "recent"
+    if any(reason in message for reason in (
+        "business peer invalid", "bot is not allowed to send messages", "chat write forbidden",
+    )):
+        return "permission"
+    return None
+
+
+async def send_customer_text(context, target, text, *, include_draft=False):
+    """Send via Business and report definitive Telegram refusals privately."""
+    chat_id = target.chat.id
+    connection = target.business_connection_id
+    try:
+        await context.bot.send_message(business_connection_id=connection, chat_id=chat_id, text=text)
+        return
+    except Exception as exc:
+        reason = _business_send_error(exc)
+        if not reason:
+            raise
+        if reason == "connection":
+            current = await run_io(_services.current_connection)
+            if current and current != connection:
+                try:
+                    await context.bot.send_message(business_connection_id=current, chat_id=chat_id, text=text)
+                    return
+                except Exception as retry_exc:
+                    reason = _business_send_error(retry_exc)
+                    if not reason:
+                        raise
+        logger.warning("Business send refused from private customer card (%s): %s", chat_id, reason)
+
+    detail = {
+        "connection": "اتصال Telegram Business المحفوظ انتهى. راجع ربط البوت بحساب الدعم.",
+        "recent": "تليگرام يحتاج رسالة واردة من الزبون خلال آخر 24 ساعة حتى يسمح للبوت يرد.",
+        "permission": "تليگرام ما سمح للبوت يرسل لهالمحادثة. راجع صلاحية الرد وآخر رسالة واردة.",
+    }[reason]
+    await context.bot.send_message(chat_id=_services.owner_id, text=f"⚠️ ما انرسلت الرسالة للزبون. {detail}")
+    if include_draft:
+        await context.bot.send_message(chat_id=_services.owner_id, text=text)
 
 
 async def handle_start(update, context):

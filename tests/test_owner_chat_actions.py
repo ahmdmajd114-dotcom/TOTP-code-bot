@@ -88,6 +88,7 @@ class OwnerChatTests(unittest.IsolatedAsyncioTestCase):
             'get_payment_methods': lambda: ['method'],
             'format_customer_payment_methods': lambda methods: 'Payment details',
             'run_io': actions.run_io,
+            'owner_chat_actions': actions,
         }
         exec(compile(functions, str(bot_path), 'exec'), namespace)
         self.context.bot = NS(send_message=AsyncMock(), delete_business_messages=AsyncMock())
@@ -103,3 +104,31 @@ class OwnerChatTests(unittest.IsolatedAsyncioTestCase):
         self.context.bot.delete_business_messages.assert_awaited_once_with(
             business_connection_id='business', message_ids=[44],
         )
+
+    async def test_private_send_retries_only_after_invalid_connection(self):
+        target = NS(chat=NS(id=1234), business_connection_id='old')
+        send = AsyncMock(side_effect=[ValueError('Business_connection_invalid'), None])
+        self.context.bot = NS(send_message=send)
+        with patch.object(actions, '_services', NS(owner_id=7, current_connection=lambda: 'current')):
+            await actions.send_customer_text(self.context, target, 'أهلاً وسهلاً', include_draft=True)
+        self.assertEqual([call.kwargs for call in send.await_args_list], [
+            {'business_connection_id': 'old', 'chat_id': 1234, 'text': 'أهلاً وسهلاً'},
+            {'business_connection_id': 'current', 'chat_id': 1234, 'text': 'أهلاً وسهلاً'},
+        ])
+
+    async def test_private_send_returns_draft_when_recent_incoming_message_required(self):
+        target = NS(chat=NS(id=1234), business_connection_id='business')
+        send = AsyncMock(side_effect=[ValueError('BUSINESS_PEER_USAGE_MISSING'), None, None])
+        self.context.bot = NS(send_message=send)
+        with patch.object(actions, '_services', NS(owner_id=7)):
+            await actions.send_customer_text(self.context, target, 'أهلاً وسهلاً', include_draft=True)
+        self.assertEqual([call.kwargs['chat_id'] for call in send.await_args_list], [1234, 7, 7])
+        self.assertIn('24 ساعة', send.await_args_list[1].kwargs['text'])
+        self.assertEqual(send.await_args_list[2].kwargs['text'], 'أهلاً وسهلاً')
+
+    async def test_private_send_does_not_retry_an_ambiguous_timeout(self):
+        target = NS(chat=NS(id=1234), business_connection_id='business')
+        self.context.bot = NS(send_message=AsyncMock(side_effect=TimeoutError))
+        with self.assertRaises(TimeoutError):
+            await actions.send_customer_text(self.context, target, 'أهلاً وسهلاً', include_draft=True)
+        self.context.bot.send_message.assert_awaited_once()
