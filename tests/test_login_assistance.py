@@ -133,6 +133,33 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
         await self.send('دخلت')
         self.assertEqual(self.context.bot.send_message.await_count, 3)
 
+    async def test_delivered_password_after_email_guidance_and_password_error(self):
+        self.accounts = [{'id': 'a'}]
+        self.db.rows.append(dict(id='session', owner_id=99, chat_id=1, account_id='a',
+            business_id='business', stage='delivered', delivery_message_id=8,
+            last_message_id=8, updated_at=la.datetime.now(la.timezone.utc).isoformat()))
+        password = Mock(return_value='sample-password')
+        la._services.password_for_delivery = password
+        await self.send(photo=PhotoIntent('email_code', .99))
+        self.assertEqual([call.kwargs['text'] for call in self.context.bot.send_message.await_args_list],
+                         [la.EMAIL, 'sample-password'])
+        await self.send(photo=PhotoIntent('password_error', .99))
+        self.assertEqual(self.context.bot.send_message.await_args.kwargs, dict(
+            chat_id=1, business_connection_id='business', text='sample-password', protect_content=True))
+        self.assertEqual(password.call_count, 2)
+        password.assert_called_with(1, 'a', 'business', 8)
+        await self.send(photo=PhotoIntent('password_error', .99))
+        self.assertEqual(password.call_count, 2)
+
+    async def test_ambiguous_accounts_do_not_resend_password(self):
+        self.db.rows.append(dict(id='session', owner_id=99, chat_id=1, account_id='a',
+            business_id='business', stage='delivered', delivery_message_id=8,
+            last_message_id=8, updated_at=la.datetime.now(la.timezone.utc).isoformat()))
+        la._services.password_for_delivery = Mock()
+        await self.send(photo=PhotoIntent('email_code', .99))
+        la._services.password_for_delivery.assert_not_called()
+        self.context.bot.send_message.assert_awaited_once()
+
     async def test_single_word_answer_and_restart_load_existing_state(self):
         await self.send('الكود')
         services = la._services

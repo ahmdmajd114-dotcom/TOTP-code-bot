@@ -556,6 +556,30 @@ def code_permission(customer_id,account_id):
         return False
 
 
+def delivered_password(customer_id, legacy_id, business_id, message_id):
+    """Read only the password for a completed delivery that is still active."""
+    if not _services or code_permission(customer_id, legacy_id) is not True:
+        return None
+    owner = _services.owner_id
+    accounts = (_services.client.table('delivery_accounts').select('id,native_id')
+                .eq('owner_id', owner).eq('legacy_id', legacy_id).eq('enabled', True)
+                .limit(1).execute().data)
+    if not accounts:
+        return None
+    account = accounts[0]
+    delivery = (_services.client.table('delivery_requests').select('id')
+                .eq('owner_id', owner).eq('customer_id', customer_id).eq('business_id', business_id)
+                .eq('account_id', account['id']).eq('sent_message_id', message_id)
+                .eq('status', 'complete').limit(1).execute().data)
+    if not delivery:
+        return None
+    credentials = (_services.client.table('chatgpt_shared_accounts').select('password')
+                   .eq('id', account['native_id']).eq('is_active', True).limit(1).execute().data)
+    if credentials and code_permission(customer_id, legacy_id) is True:
+        return credentials[0].get('password')
+    return None
+
+
 def funding_managed(oid):
     if not _services:return False
     try:return bool(_services.client.rpc('delivery_funding_managed',{'p_owner':_services.owner_id,'p_funding':oid}).execute().data)

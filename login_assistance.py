@@ -27,8 +27,8 @@ CLARIFY = 'هسه يطلب رمز الإيميل، لو رمز تطبيق الم
 SCREENSHOT = 'دزلي صورة الشاشة اللي واقف عليها هسه حتى أوضحلك الخطوة المناسبة.'
 DONE = 'تمام، هنيئاً إلك 🌷'
 LOGIN_PHOTOS = {'email_code', 'authenticator_code', 'passkey', 'create_passkey',
-                'password_entry', 'login_unknown', 'login_entry', 'code_verification'}
-SILENT_LOGIN_PHOTOS = LOGIN_PHOTOS - {'email_code', 'authenticator_code'}
+                'password_entry', 'password_error', 'login_unknown', 'login_entry', 'code_verification'}
+SILENT_LOGIN_PHOTOS = LOGIN_PHOTOS - {'email_code', 'authenticator_code', 'password_error'}
 _services = None
 login_reply_authorized = ContextVar('confirmed_login_reply', default=False)
 
@@ -42,6 +42,7 @@ class LoginServices:
     select: object
     paused: object
     eligible: object
+    password_for_delivery: object = None
 
 
 def configure_login(config):
@@ -253,7 +254,11 @@ async def handle_login(context, bm, *, text=None, photo=None, code_request=False
             return True
         if not photo and signal == 'problem' and stage == 'review':
             return True
-        choice = Decision(stage='review') if silent_photo else decide(signal, stage)
+        password_error = bool(photo and signal == 'password_error' and stage in {'email', 'password'})
+        silent_photo = silent_photo or bool(photo and signal == 'password_error' and not password_error)
+        choice = Decision(stage='review') if password_error else (
+            Decision(stage='review') if silent_photo else decide(signal, stage)
+        )
         if not choice.stage:
             return False
         if row and bm.message_id <= row['last_message_id']:
@@ -278,7 +283,16 @@ async def handle_login(context, bm, *, text=None, photo=None, code_request=False
             login_reply_authorized.set(True)
             return 'code'
         login_reply_authorized.set(True)
-        await context.bot.send_message(chat_id=bm.chat.id, business_connection_id=bm.business_connection_id, text=choice.text)
+        if choice.text:
+            await context.bot.send_message(chat_id=bm.chat.id, business_connection_id=bm.business_connection_id, text=choice.text)
+        if (photo and (choice.text == EMAIL or password_error) and stage and len(accounts) == 1
+                and row and row.get('delivery_message_id') and row.get('business_id') == bm.business_connection_id
+                and _services.password_for_delivery):
+            password = await run_io(_services.password_for_delivery, bm.chat.id, account_id,
+                                    bm.business_connection_id, row['delivery_message_id'])
+            if password:
+                await context.bot.send_message(chat_id=bm.chat.id, business_connection_id=bm.business_connection_id,
+                                               text=password, protect_content=True)
         return True
     except Exception:
         await notify_failure(context, bm.chat.id)

@@ -80,7 +80,7 @@ from financial_ledger import FinanceError, ledger, source_id, money as financial
 from finance_ui import show_finance, handle_finance_callback, handle_finance_menu, finance_worker, suspend_finance_inputs
 from account_delivery import (DeliveryServices, configure_delivery, start_link as start_managed_link,
     handle_delivery_callback, handle_admin_callback as handle_delivery_admin_callback,
-    handle_admin_input as handle_delivery_admin_input, code_permission as delivery_code_permission)
+    handle_admin_input as handle_delivery_admin_input, code_permission as delivery_code_permission, delivered_password)
 from account_delivery import reminder_managed as delivery_reminder_managed
 from account_delivery import account_customers as delivery_account_customers
 from account_delivery import account_resource as delivery_account_resource
@@ -12550,7 +12550,8 @@ def main() -> None:
     configure_financial_debts(active=finance_active, records=financial_debt_records, post=post_debt, repay=financial_repay)
     configure_login(LoginServices(client=supabase,owner_id=OWNER_USER_ID,
         accounts=get_customer_totp_accounts,selected=get_selected_totp_account,select=remember_selected_totp_account,
-        paused=get_auto_reply_paused, eligible=has_active_chatgpt_subscription))
+        paused=get_auto_reply_paused, eligible=has_active_chatgpt_subscription,
+        password_for_delivery=delivered_password))
     configure_delivery(DeliveryServices(client=supabase,owner_id=OWNER_USER_ID,
         products=get_catalog_products,plans=get_catalog_plans,duration=duration_to_days,
         is_chatgpt=is_chatgpt_product_name,schedule=schedule_subscription_feedback,
