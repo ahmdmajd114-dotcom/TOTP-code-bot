@@ -1,5 +1,6 @@
 """Codero enrollment, customer referrals, and owner-reviewed payouts."""
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from html import escape
 import logging
 import re
@@ -7,7 +8,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from catalog_logic import format_customer_catalog_reply, split_plan_display_names
 from financial_ledger import FinanceError, ledger, money
-from runtime_scheduler import run_io
+from runtime_scheduler import background_job, run_io
 
 
 logger = logging.getLogger(__name__)
@@ -41,6 +42,49 @@ def _rpc(name, **params):
 
 def _rows(table):
     return ledger().client.table("codero_" + table).select("*").eq("owner_id", _services.owner)
+
+
+def _finish_commission_notice(notice, status, **fields):
+    (ledger().client.table("codero_commission_notices").update({"status": status, **fields})
+     .eq("owner_id", _services.owner).eq("sale_id", notice["sale_id"])
+     .eq("status", "sending").eq("claimed_at", notice["claimed_at"]).execute())
+
+
+@background_job
+async def deliver_commission_notices(context):
+    """Send notices only for committed commissions, independent of Sheets."""
+    from telegram.error import BadRequest, Forbidden, RetryAfter
+
+    for _ in range(5):
+        try:
+            notice = await run_io(_rpc, "claim_commission_notice")
+        except Exception as exc:
+            if getattr(exc, "code", None) != "PGRST202":
+                logger.exception("Could not claim a Codero commission notice")
+            return
+        if not notice:
+            return
+        try:
+            message = await context.bot.send_message(
+                chat_id=notice["member_id"],
+                text=(f"💰 انضافت عمولة كوديرو بقيمة {notice['amount']:,} د.ع لرصيدك.\n"
+                      f"رصيدك المتاح الآن {notice['balance']:,} د.ع."),
+            )
+        except RetryAfter as exc:
+            delay = exc.retry_after
+            if isinstance(delay, timedelta):
+                delay = delay.total_seconds()
+            retry_at = datetime.now(timezone.utc) + timedelta(seconds=max(1, delay))
+            await run_io(_finish_commission_notice, notice, "pending", next_at=retry_at.isoformat())
+            return
+        except (BadRequest, Forbidden):
+            await run_io(_finish_commission_notice, notice, "failed")
+        except Exception:
+            # A timeout may have happened after Telegram accepted the message.
+            await run_io(_finish_commission_notice, notice, "uncertain")
+            logger.warning("Codero commission message delivery is uncertain for sale %s", notice["sale_id"])
+        else:
+            await run_io(_finish_commission_notice, notice, "sent", message_id=message.message_id)
 
 
 def _member(user_id):

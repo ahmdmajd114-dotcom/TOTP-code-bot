@@ -12590,6 +12590,7 @@ def main() -> None:
     else:
         app.job_queue.run_repeating(login_worker, interval=60, first=5)
         app.job_queue.run_repeating(finance_worker, interval=30, first=40)
+        app.job_queue.run_repeating(codero_manager.deliver_commission_notices, interval=15, first=12)
         app.job_queue.run_repeating(check_expired_subscription_reminders, interval=15 * 60, first=10)
         app.job_queue.run_repeating(check_personal_reminders, interval=60, first=15)
         # عامل طابور الحملات: محاولة واحدة عند موعدها، لا burst جماعي.

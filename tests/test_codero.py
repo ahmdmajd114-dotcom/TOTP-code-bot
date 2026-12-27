@@ -129,6 +129,27 @@ class CoderoTransactions(unittest.TestCase):
         self.assertEqual(self.balance(), 0)
         self.assertEqual(self.claim(123), "used")
 
+    def test_commission_notice_is_queued_once_and_cancelled_if_sale_reversed(self):
+        if self.sql("select to_regclass('public.codero_commission_notices') is not null") != 't':
+            self.skipTest("Install supabase_codero_notifications.sql in the isolated test database")
+        self.claim(123)
+        self.sale(123, received=39000, new_debt=1000, ok=False)
+        self.assertEqual(self.sql(f"select count(*) from codero_commission_notices where owner_id={self.owner}"), '0')
+        self.sale(123)
+        self.sale(123)
+        self.assertEqual(self.sql(f"select count(*) from codero_commission_notices where owner_id={self.owner}"), '1')
+        claim = f"select codero_claim_commission_notice({self.owner})"
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            claims = list(pool.map(lambda _: self.sql(claim), range(2)))
+        notice, = (json.loads(result) for result in claims if result)
+        self.assertEqual((notice['member_id'], notice['amount'], notice['balance']), (10, 8000, 8000))
+
+        self.claim(124)
+        self.sale(124, 'PAY-CODERO-2')
+        self.post("reversal", "REV-CODERO-2", description="Mistake", reference_id="PAY-CODERO-2")
+        self.assertEqual(self.sql(claim), '')
+        self.assertEqual(self.sql(f"select status from codero_commission_notices where owner_id={self.owner} and sale_id='PAY-CODERO-2'"), 'cancelled')
+
     def test_cancel_reservation_and_reverse_mistaken_receipt(self):
         self.claim(123)
         self.sale(123)
