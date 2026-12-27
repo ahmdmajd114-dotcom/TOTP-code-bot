@@ -1,6 +1,7 @@
 """Idempotent post-commit subscription projection into existing delivery flow."""
 from runtime_scheduler import run_io, background_job
 from financial_ledger import FinanceError,ledger
+from scripta_offer import SCRIPTA_SUPPORT_SOURCE
 from datetime import datetime,timedelta,timezone
 
 _config=None
@@ -52,6 +53,9 @@ async def save_financial_subscription(payload):
         'customer_username':payload.get('customer_username'),'business_connection_id':payload.get('business_connection_id'),
         'product':payload['product'],'financial_operation_id':oid,**sub,
         'duration_days':_config['duration'](sub.get('plan_duration')),'reminder_disabled':_config['permanent'](sub.get('plan_duration'))}
+    from_scripta_support = payload.get('source') == SCRIPTA_SUPPORT_SOURCE
+    if from_scripta_support:
+        state['source'] = SCRIPTA_SUPPORT_SOURCE
     pending=_config['is_chatgpt'](payload['product'])
     if not rows:
         if not (await run_io(lambda: _config['save'](state,status='pending_delivery' if pending else 'active'))):
@@ -59,7 +63,7 @@ async def save_financial_subscription(payload):
         rows=(await run_io(lambda: client.table('subscription_reminders').select('*').eq('financial_operation_id',oid).limit(1).execute())).data or []
     if not rows:raise FinanceError('لم تتأكد متابعة الاشتراك.')
     row=rows[0]
-    if not pending and row.get('scheduled_message_status')!='scheduled':
+    if not from_scripta_support and not pending and row.get('scheduled_message_status')!='scheduled':
         state['reminder_id']=row['id']
         if not await _config['schedule'](state):raise FinanceError('تعذر حجز المتابعة؛ يعاد تلقائياً.')
 

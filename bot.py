@@ -27,7 +27,8 @@ from catalog_read_cache import catalog_read
 from performance_diagnostics import configure_performance, show_performance
 import codero_manager
 import owner_chat_actions
-from scripta_offer import is_direct_scripta_inquiry, is_scripta, telegram_offer_text
+from scripta_offer import SCRIPTA_SUPPORT_SOURCE, is_direct_scripta_inquiry, is_scripta, telegram_offer_text
+from scripta_support import ScriptaSupport
 import logging
 import json
 from html import escape
@@ -212,6 +213,8 @@ logger = logging.getLogger(__name__)
 # ------------------------------------------------------------------
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 OWNER_USER_ID = int(os.environ["OWNER_USER_ID"])  # الـ Telegram User ID تبعك انت (owner)
+SCRIPTA_SUPPORT_USER_ID = int(os.environ.get("SCRIPTA_SUPPORT_USER_ID", "7765623804"))
+_scripta_support = None
 INSTAGRAM_MANAGER_USER_ID = int(os.environ.get("INSTAGRAM_MANAGER_USER_ID", "0"))
 INSTAGRAM_COMMISSION_PERCENT = int(os.environ.get("INSTAGRAM_COMMISSION_PERCENT", "25"))
 NOTIFICATIONS_GROUP_ID = int(os.environ.get("NOTIFICATIONS_GROUP_ID", "-1003771659131"))  # قروب سجل الردود
@@ -1965,7 +1968,7 @@ def get_current_business_connection_id() -> str | None:
 
         reminder_rows = supabase.table("subscription_reminders").select(
             "business_connection_id"
-        ).not_.is_("business_connection_id", "null").order(
+        ).neq("source", SCRIPTA_SUPPORT_SOURCE).not_.is_("business_connection_id", "null").order(
             "created_at", desc=True
         ).limit(1).execute().data or []
         if reminder_rows and reminder_rows[0].get("business_connection_id"):
@@ -1994,6 +1997,7 @@ def get_customer_business_connection_id(customer_chat_id: int) -> str | None:
         reminder_rows = (
             supabase.table("subscription_reminders").select("business_connection_id")
             .eq("customer_chat_id", customer_chat_id)
+            .neq("source", SCRIPTA_SUPPORT_SOURCE)
             .not_.is_("business_connection_id", "null").order("created_at", desc=True)
             .limit(1).execute().data or []
         )
@@ -3747,6 +3751,8 @@ def save_subscription_reminder(
     try:
         if state.get('financial_operation_id'):
             payload['financial_operation_id'] = state['financial_operation_id']
+        if state.get('source') == SCRIPTA_SUPPORT_SOURCE:
+            payload['source'] = SCRIPTA_SUPPORT_SOURCE
         supabase.table("subscription_reminders").insert(payload).execute()
         return True
     except Exception:
@@ -6323,7 +6329,8 @@ async def check_expired_subscription_reminders(context: ContextTypes.DEFAULT_TYP
             # /link أيضاً. لذلك عداد زبائن الحساب بالإحصائيات ينقص فوراً.
             unlinked = False
             chat_id = reminder.get("customer_chat_id")
-            if not reminder.get("feedback_only") and chat_id is not None and (await run_io(lambda: can_unlink_expired_customer(chat_id))):
+            if (reminder.get("source") != SCRIPTA_SUPPORT_SOURCE and not reminder.get("feedback_only")
+                    and chat_id is not None and await run_io(lambda: can_unlink_expired_customer(chat_id))):
                 (await run_io(lambda: supabase.table("totp_links").delete().eq("chat_id", chat_id).execute()))
                 unlinked = True
 
@@ -8075,8 +8082,9 @@ async def describe_and_archive_owner_photo(context: ContextTypes.DEFAULT_TYPE, b
 
 
 async def handle_incoming_payment_photo(
-    update: Update, context: ContextTypes.DEFAULT_TYPE, bm, bypass_rate_limit: bool = False
-) -> None:
+    update: Update, context: ContextTypes.DEFAULT_TYPE, bm, bypass_rate_limit: bool = False,
+    *, preferred_product_id: str | None = None,
+) -> bool:
     """
     توصل صورة دفع من زبون بمحادثة Business — نحولها لمحادثتك الخاصة
     مع البوت (مو Business) مع زرين: تأكيد/إلغاء، ونحفظ بيانات الزبون
@@ -8091,21 +8099,22 @@ async def handle_incoming_payment_photo(
 
     if not bypass_rate_limit and not (await run_io(lambda: is_photo_within_rate_limit(customer_chat_id))):
         logger.info(f"Photo from chat_id={customer_chat_id} ignored — exceeded rate limit")
-        return
+        return False
 
     customer_name = bm.chat.full_name or bm.chat.first_name or "غير معروف"
     customer_username = bm.chat.username
+    source = "سكربتا | " if preferred_product_id else ""
 
     try:
         sent = await context.bot.send_photo(
             chat_id=OWNER_USER_ID,
             photo=bm.photo[-1].file_id,  # أعلى دقة متوفرة
-            caption=f"صورة دفع من: {customer_name}" + (f" (@{customer_username})" if customer_username else ""),
+            caption=f"{source}صورة دفع من: {customer_name}" + (f" (@{customer_username})" if customer_username else ""),
             reply_markup=build_confirm_cancel_keyboard(),
         )
     except Exception:
         logger.exception("Failed to forward payment photo to owner")
-        return
+        return False
 
     _pending_payments[sent.message_id] = {
         "customer_name": customer_name,
@@ -8131,7 +8140,11 @@ async def handle_incoming_payment_photo(
         "plan_price": None,
         "duration_days": None,
     }
-    (await run_io(lambda: archive_photo_rate_limit_marker(customer_chat_id, "customer")))
+    if preferred_product_id:
+        _pending_payments[sent.message_id]["preferred_product_id"] = preferred_product_id
+    else:
+        await run_io(lambda: archive_photo_rate_limit_marker(customer_chat_id, "customer"))
+    return True
 
 
 def remember_latest_customer_business_photo(bm) -> None:
@@ -11442,6 +11455,8 @@ def observe_business_update_arrival(update: Update) -> None:
     bm = update.business_message or update.edited_business_message
     if not bm or not bm.from_user:
         return
+    if _scripta_support and _scripta_support.connections.get(bm.business_connection_id) != "medbox":
+        return
     chat_id = bm.chat.id
     if bm.from_user.id != OWNER_USER_ID:
         _latest_customer_message_ids[chat_id] = max(bm.message_id,_latest_customer_message_ids.get(chat_id,0))
@@ -11799,6 +11814,13 @@ async def on_business_message(update: Update, context: ContextTypes.DEFAULT_TYPE
     bm = update.business_message or update.edited_business_message
     if not bm:
         return
+    if _scripta_support:
+        role = await _scripta_support.role(context.bot, bm.business_connection_id)
+        if role == "scripta":
+            await _scripta_support.handle_message(update, context, bm)
+            return
+        if role != "medbox":
+            return
     is_edited_message = update.edited_business_message is not None
 
     sender_id = bm.from_user.id if bm.from_user else None
@@ -12563,6 +12585,7 @@ async def on_bot_initialized(app: Application) -> None:
 
 
 def main() -> None:
+    global _scripta_support
     configure_performance(OWNER_USER_ID)
     import income_manager as legacy_income_manager
     legacy_income_manager.configure_legacy(globals())
@@ -12628,7 +12651,7 @@ def main() -> None:
     app = (Application.builder().token(BOT_TOKEN)
            .concurrent_updates(customer_first_processor(
                OWNER_USER_ID,code_request=lambda text: "طلب_كود" in keyword_match_categories(text),
-               before_update=observe_business_update_arrival))
+               before_update=observe_business_update_arrival, business_owner_id=SCRIPTA_SUPPORT_USER_ID))
            .post_stop(drain_customer_updates)
            .post_init(on_bot_initialized).build())
 
@@ -12657,6 +12680,16 @@ def main() -> None:
     # تعديل الرسالة قد يضيف كلاماً مخالفاً بعد إرسال رسالة عادية؛ نعيد تمريرها
     # لنفس الحارس قبل أن تصل إلى أي من وظائف المتجر.
     app.add_handler(MessageHandler(filters.UpdateType.EDITED_BUSINESS_MESSAGE, on_business_message))
+    if SCRIPTA_SUPPORT_USER_ID and SCRIPTA_SUPPORT_USER_ID != OWNER_USER_ID:
+        from telegram.ext import BusinessConnectionHandler
+        _scripta_support = ScriptaSupport(
+            owner_id=OWNER_USER_ID, support_id=SCRIPTA_SUPPORT_USER_ID,
+            products=get_catalog_products, plans=get_catalog_plans,
+            paused=get_auto_reply_paused, quiet=seconds_until_customer_replies_allowed,
+            classify_faq=keyword_match_categories, greeting_only=is_greeting_only_message,
+            faq_reply=get_reply_for_category, receipt_review=handle_incoming_payment_photo,
+        )
+        app.add_handler(BusinessConnectionHandler(_scripta_support.on_connection))
 
     # أزرار تسجيل الدفع — تشتغل بمحادثتك الخاصة مع البوت نفسه
     app.add_handler(CallbackQueryHandler(handle_payment_callback, pattern=r"^pay_"))

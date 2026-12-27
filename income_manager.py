@@ -118,6 +118,8 @@ async def render_income(state, context, query=None):
     elif step in {'product', 'plan'}:
         if step == 'product':
             options = (await run_io(lambda: _products()))
+            if state.get('preferred_product_id'):
+                options.sort(key=lambda product: str(product['id']) != state['preferred_product_id'])
             state['product_options'] = [str(p['id']) for p in options]
             rows = [[(p['name'], f'product{i}')] for i, p in enumerate(options)]
             rows += [[('✏️ منتج أو إيراد حر', 'free')]]

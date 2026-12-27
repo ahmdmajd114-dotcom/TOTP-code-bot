@@ -77,10 +77,11 @@ class CustomerFirstDispatcher:
     Queued owner clicks don't consume customer slots. Business updates for the
     same conversation (including manual owner replies) never run together.
     """
-    def __init__(self, owner_id, customer_slots=4, code_request=None, before_update=None):
+    def __init__(self, owner_id, customer_slots=4, code_request=None, before_update=None, business_owner_id=None):
         self.owner_id = owner_id
         self.code_request = code_request
         self.before_update = before_update
+        self.business_owner_id = business_owner_id
         self.capacity = {'code': 2, 'customer': customer_slots, 'owner': 1}
         self.active = {lane:0 for lane in self.capacity}
         self.pending = {lane:deque() for lane in self.capacity}
@@ -95,6 +96,8 @@ class CustomerFirstDispatcher:
         user = getattr(update, 'effective_user', None)
         chat = getattr(update, 'effective_chat', None)
         owner = user is None or user.id == self.owner_id
+        if not owner and user.id == self.business_owner_id:
+            owner = bool(getattr(update, 'business_message', None) or getattr(update, 'edited_business_message', None))
         lane = 'owner' if owner else 'customer'
         message = getattr(update,'effective_message',None)
         text = getattr(message,'text',None)
@@ -153,14 +156,16 @@ class CustomerFirstDispatcher:
         await self.idle.wait()
 
 
-def customer_first_processor(owner_id, code_request=None, before_update=None):
+def customer_first_processor(owner_id, code_request=None, before_update=None, business_owner_id=None):
     # Import only at app setup, so isolated scheduler tests need no Telegram.
     from telegram.ext import BaseUpdateProcessor
 
     class Processor(BaseUpdateProcessor):
         def __init__(self):
             super().__init__(32)
-            self.dispatcher = CustomerFirstDispatcher(owner_id,code_request=code_request,before_update=before_update)
+            self.dispatcher = CustomerFirstDispatcher(
+                owner_id, code_request=code_request, before_update=before_update, business_owner_id=business_owner_id,
+            )
             self.watchdog = None
 
         async def initialize(self):

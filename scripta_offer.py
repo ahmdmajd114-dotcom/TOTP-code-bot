@@ -7,6 +7,7 @@ from intent_fallback import normalize_arabic_text
 
 
 SCRIPTA_NAMES = ("scripta", "سكربتا", "سكريبتا")
+SCRIPTA_SUPPORT_SOURCE = "scripta_support"
 _NAME = rf"(?:{'|'.join(SCRIPTA_NAMES)})"
 _DIRECT_INQUIRY = re.compile(
     rf"(?:(?:السلام عليكم|مرحبا|هلا)[،,]? )?"

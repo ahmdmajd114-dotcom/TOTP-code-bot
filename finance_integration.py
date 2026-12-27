@@ -11,6 +11,7 @@ from financial_ledger import (FinanceError,configure_ledger,ledger,build_legacy_
 from finance_ui import (FinanceServices,configure_finance_ui,show_finance,services,
     keyboard,handle_finance_input,finance_worker)
 from finance_projection import ProjectionServices,configure_projection,project_operation
+from scripta_offer import SCRIPTA_SUPPORT_SOURCE
 
 logger=logging.getLogger(__name__)
 _config=None
@@ -113,7 +114,10 @@ async def intercept_payment(update,context,state):
     if not configured():return False
     query=update.callback_query
     try:
-        if not (await run_io(lambda: active())):return False
+        if not (await run_io(lambda: active())):
+            if state.get('preferred_product_id') and query.data != 'pay_cancel':
+                raise FinanceError('قبض سكربتا يحتاج تفعيل الدفتر المالي.')
+            return False
         from debt_manager import cancel_debt_input
         cancel_debt_input(context)
         context.user_data.pop('statistics_input',None)
@@ -126,6 +130,16 @@ async def intercept_payment(update,context,state):
         if state.get('finance_draft_id'):
             s=(await run_io(lambda: ledger().draft(state['finance_draft_id'])))
             await render_income(s,context,query)
+            return True
+        if state.get('preferred_product_id'):
+            quick = {key: state.get(key) for key in (
+                'preferred_product_id', 'business_connection_id', 'customer_username', 'proof_id',
+            )}
+            draft = await start_income(
+                context, customer_id=state.get('customer_chat_id'), customer_name=state.get('customer_name'),
+                photo_message=query.message, source=SCRIPTA_SUPPORT_SOURCE, quick=quick,
+            )
+            state['finance_draft_id'] = draft['draft_id']
             return True
         s=await start_income(context,customer_id=state.get('customer_chat_id'),customer_name=state.get('customer_name'),photo_message=query.message)
         s.update(business_connection_id=state.get('business_connection_id'),customer_username=state.get('customer_username'),proof_id=state.get('proof_id'))

@@ -115,7 +115,7 @@ class CustomerIntakeTests(unittest.IsolatedAsyncioTestCase):
         functions=[n for n in tree.body if isinstance(n,ast.AsyncFunctionDef) and n.name=='on_business_message']
         for fast in (True,False):
             contacts=Mock();notify=AsyncMock()
-            ns={'run_io':run_io,'asyncio':asyncio,'OWNER_USER_ID':99,'MODESTY_GUARD_CHAT_ID':None,
+            ns={'run_io':run_io,'asyncio':asyncio,'OWNER_USER_ID':99,'MODESTY_GUARD_CHAT_ID':None,'_scripta_support':None,
                 '_owner_arrival_reply_targets':{},'_ready_customer_texts':{},'_delayed_greeting_delivery_keys':set(),
                 '_latest_customer_message_ids':{},'upsert_customer_contact':contacts,
                 'is_guarded_chat':lambda *a:False,'get_auto_reply_paused':lambda:False,
