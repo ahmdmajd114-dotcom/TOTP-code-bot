@@ -12009,6 +12009,7 @@ async def on_business_message(update: Update, context: ContextTypes.DEFAULT_TYPE
     logger.info(f"Classification for chat_id={chat_id}: {categories}")
 
     replies_to_send: list[str] = []
+    catalog_discounts: dict[str, str] = {}
     should_notify_stopped = False
     should_notify_complaint = False
 
@@ -12034,17 +12035,19 @@ async def on_business_message(update: Update, context: ContextTypes.DEFAULT_TYPE
             product = (await run_io(lambda: get_catalog_product(product_id)))
             if not product or not product.get("is_active"):
                 continue
-            reply_text = format_customer_catalog_reply(
-                product,
-                (await run_io(lambda: get_catalog_plans(product_id))),
-            )
+            plans = await run_io(lambda: get_catalog_plans(product_id))
+            reply_text = format_customer_catalog_reply(product, plans)
             if not reply_text:
                 continue
+            discount = await run_io(lambda: codero_manager.customer_discount_quote(chat_id, plans))
+            offer_key = f"{reply_text}\n---\n{discount}" if discount else reply_text
             if not is_edited_message and not (await run_io(lambda: should_send_faq_reply(
-                chat_id, category, reply_text
+                chat_id, category, offer_key
             ))):
                 continue
             replies_to_send.append(reply_text)
+            if discount:
+                catalog_discounts[reply_text] = discount
             continue
 
         # فئة FAQ عادية — لا نكرر نفس الرد لنفس الزبون حتى بعد restart/deploy.
@@ -12128,6 +12131,14 @@ async def on_business_message(update: Update, context: ContextTypes.DEFAULT_TYPE
         if has_greeting_and_action and len(replies_to_send) > 1
         else replies_to_send
     )
+    if catalog_discounts:
+        outgoing_replies = []
+        greeting = replies_to_send[0] if has_greeting_and_action else None
+        for reply in replies_to_send[1:] if greeting else replies_to_send:
+            outgoing_replies.append(f"{greeting}\n\n{reply}" if greeting else reply)
+            greeting = None
+            if reply in catalog_discounts:
+                outgoing_replies.append(catalog_discounts[reply])
     sent_replies: list[str] = []
     for reply_text in outgoing_replies:
         reply_markup = None

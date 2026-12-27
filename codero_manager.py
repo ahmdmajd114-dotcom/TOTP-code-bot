@@ -5,6 +5,7 @@ import logging
 import re
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from catalog_logic import format_customer_catalog_reply, split_plan_display_names
 from financial_ledger import FinanceError, ledger, money
 from runtime_scheduler import run_io
 
@@ -115,10 +116,30 @@ def _products():
     return [p for p in _services.products() if p.get("is_active")]
 
 
-def _discounted_plan_label(plan):
-    price = money(plan["price"])
-    _, payable, _ = amounts(price)
-    return f"{plan['name']} — {price:,} ← {payable:,} د.ع"
+def discounted_product_message(plans):
+    visible = [plan for plan in plans if plan.get("is_active") and plan.get("show_to_customers", True)]
+    if not visible:
+        return None
+
+    def discounted_price(plan):
+        _, payable, _ = amounts(plan["price"])
+        return f"مع خصم ٢٠٪ يصير {payable:,} د.ع"
+
+    if len(visible) == 1:
+        return discounted_price(visible[0])
+    return "\n".join(
+        f"{split_plan_display_names(plan['name'])[0]} — {discounted_price(plan)}"
+        for plan in visible
+    )
+
+
+def customer_discount_quote(customer_id, plans):
+    try:
+        if pending_code(customer_id):
+            return discounted_product_message(plans)
+    except FinanceError:
+        logger.exception("Could not verify Codero discount for catalog reply")
+    return None
 
 
 async def _show_offers(message, *, heading=""):
@@ -292,12 +313,13 @@ async def _handle_callback(query, context):
             product = next((item for item in _products() if str(item["id"]) == argument), None)
             return product, [p for p in _services.plans(argument) if p.get("is_active")] if product else []
         product, plans = await run_io(product_plans)
-        if not product or not plans:
+        regular_price = format_customer_catalog_reply(product, plans) if product else None
+        if not regular_price:
             await message.reply_text("ماكو باقات بأسعار محددة لهذا المنتج حالياً.", reply_markup=_home())
             return
         buttons = [[_url("أطلب من الدعم", _services.support_url)], [_button("رجوع", "offers")]]
-        await message.reply_text(product["name"] + "\n\n" + "\n".join(_discounted_plan_label(p) for p in plans),
-                                 reply_markup=_markup(buttons))
+        await message.reply_text(regular_price, reply_markup=_markup(buttons))
+        await message.reply_text(discounted_product_message(plans))
     elif action == "balance":
         balance = await run_io(lambda: _rpc("balance", p_user=user.id))
         current = await run_io(lambda: _rows("payouts").eq("member_id", user.id).in_("status", ["pending", "processing"]).limit(1).execute().data)
