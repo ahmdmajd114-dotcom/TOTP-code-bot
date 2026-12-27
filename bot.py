@@ -1962,7 +1962,7 @@ def get_current_business_connection_id() -> str | None:
             "business_connection_id"
         ).eq("platform", "telegram").not_.is_("business_connection_id", "null").order(
             "last_seen_at", desc=True
-        ).limit(1).execute().data or []
+        ).not_.is_("chat_id", "null").limit(1).execute().data or []
         if contact_rows and contact_rows[0].get("business_connection_id"):
             return contact_rows[0]["business_connection_id"]
 
@@ -12691,10 +12691,12 @@ def main() -> None:
             products=get_catalog_products, plans=get_catalog_plans,
             paused=get_auto_reply_paused, quiet=seconds_until_customer_replies_allowed,
             classify_faq=keyword_match_categories, greeting_only=is_greeting_only_message,
-            faq_reply=get_reply_for_category,
+            faq_reply=get_reply_for_category, client=supabase,
         )
         app.add_handler(BusinessConnectionHandler(_scripta_support.on_connection))
-        app.add_handler(CallbackQueryHandler(_scripta_support.private_callback, pattern=r"^scripta:income$"))
+        app.add_handler(CallbackQueryHandler(
+            _scripta_support.private_callback, pattern=r"^scripta:(?:income|offer|customer_income)$",
+        ))
 
     # أزرار تسجيل الدفع — تشتغل بمحادثتك الخاصة مع البوت نفسه
     app.add_handler(CallbackQueryHandler(handle_payment_callback, pattern=r"^pay_"))

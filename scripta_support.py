@@ -16,6 +16,8 @@ from scripta_offer import SCRIPTA_SUPPORT_SOURCE, is_direct_scripta_inquiry, is_
 
 
 logger = logging.getLogger(__name__)
+CARD_TITLE = "إدارة زبون سكربتا"
+CARD_CUSTOMER = re.compile(r"معرّف تليگرام ([1-9][0-9]{0,15})")
 PRICE_REQUEST = re.compile(
     r"(?:(?:السلام عليكم|مرحبا|هلا)[،,]? )?"
     r"(?:(?:شكد|كم|شنو) (?:ال)?(?:سعر|اسعار|باقات|اشتراك)|"
@@ -34,10 +36,16 @@ class ScriptaSupport:
     classify_faq: Callable
     greeting_only: Callable
     faq_reply: Callable
+    client: object = None
 
     def __post_init__(self):
         self.connections = {}
         self.greetings = {}
+        self.support_connection_id = None
+
+    @property
+    def _connection_contact_key(self):
+        return f"scripta-business:{self.support_id}"
 
     def remember_connection(self, connection):
         role = None
@@ -49,18 +57,67 @@ class ScriptaSupport:
         self.connections[connection.id] = role
 
     async def on_connection(self, update, context):
-        self.remember_connection(update.business_connection)
+        await self._remember_verified_connection(update.business_connection)
+
+    async def _remember_verified_connection(self, connection):
+        self.remember_connection(connection)
+        if connection.user.id != self.support_id or not connection.is_enabled:
+            if self.support_connection_id == connection.id:
+                self.support_connection_id = None
+            return
+        if self.support_connection_id == connection.id:
+            return
+        self.support_connection_id = connection.id
+        if self.client is not None:
+            try:
+                await run_io(lambda: self.client.table("customer_contacts").upsert({
+                    "platform": "telegram", "external_id": self._connection_contact_key,
+                    "chat_id": None, "business_connection_id": connection.id,
+                }, on_conflict="platform,external_id").execute())
+            except Exception:
+                logger.exception("Could not persist the verified Scripta connection")
 
     async def role(self, bot, connection_id):
         if not connection_id:
             return None
         if connection_id not in self.connections:
             try:
-                self.remember_connection(await bot.get_business_connection(connection_id))
+                await self._remember_verified_connection(await bot.get_business_connection(connection_id))
             except Exception:
                 logger.exception("Could not verify Telegram Business connection")
                 return None
         return self.connections[connection_id]
+
+    def _stored_connection_ids(self):
+        if self.client is None:
+            return []
+        contacts = self.client.table("customer_contacts").select("business_connection_id").eq(
+            "platform", "telegram",
+        ).eq("external_id", self._connection_contact_key).limit(1).execute().data or []
+        reminders = self.client.table("subscription_reminders").select("business_connection_id").eq(
+            "source", SCRIPTA_SUPPORT_SOURCE,
+        ).not_.is_("business_connection_id", "null").order("created_at", desc=True).limit(1).execute().data or []
+        return [row["business_connection_id"] for row in contacts + reminders if row.get("business_connection_id")]
+
+    async def _active_support_connection(self, bot):
+        tried = set()
+        connection_ids = [self.support_connection_id] if self.support_connection_id else []
+        for from_storage in (False, True):
+            if from_storage:
+                connection_ids = await run_io(self._stored_connection_ids)
+            for connection_id in connection_ids:
+                if connection_id in tried:
+                    continue
+                tried.add(connection_id)
+                try:
+                    connection = await bot.get_business_connection(connection_id)
+                except Exception:
+                    logger.warning("Could not recheck a recorded Scripta connection", exc_info=True)
+                    continue
+                await self._remember_verified_connection(connection)
+                if connection.id == connection_id and self.connections[connection_id] == "scripta":
+                    return connection_id
+        raise FinanceError("اتصال دعم سكربتا مو متاح هسّه. خَلّ توصل رسالة جديدة لحساب الدعم وجرب الزر مرة ثانية.")
 
     def product(self):
         return next((p for p in self.products() if p.get("is_active") and is_scripta(p)), None)
@@ -75,7 +132,15 @@ class ScriptaSupport:
         args = context.args or []
         match = re.fullmatch(r"bizChat([1-9][0-9]{0,15})", args[0]) if len(args) == 1 else None
         if match:
-            await self._open_private_card(update.message, context, customer_id=int(match[1]))
+            customer_id = int(match[1])
+            if not self._valid_customer(customer_id):
+                await update.message.reply_text("اختَر محادثة زبون من حساب دعم سكربتا.")
+                return True
+            await update.message.reply_text(
+                f"{CARD_TITLE}\nتگدر ترد على البطاقة بـ«باقات» أو «قبض».\nمعرّف تليگرام {customer_id}",
+                reply_markup=keyboard([[("🌿 سكربتا", "scripta:offer"),
+                                        ("💵 قبض", "scripta:customer_income")]]),
+            )
         else:
             await update.message.reply_text(
                 "إدارة قبض سكربتا 🌿\nابدأ القبض هنا، أو أرسل صورة الوصل واكتب معرّف الزبون الرقمي بتعليق الصورة.",
@@ -89,14 +154,67 @@ class ScriptaSupport:
             await query.answer("هذا الزر لحساب دعم سكربتا.", show_alert=True)
             return
         await query.answer()
-        await self._open_private_card(query.message, context)
+        if query.data == "scripta:income":
+            await self._open_private_card(query.message, context)
+            return
+        customer_id = self._card_customer(query.message, context.bot.id)
+        if customer_id is None:
+            return
+        await self._card_action(context, query.message, customer_id,
+                                "باقات" if query.data == "scripta:offer" else "قبض")
 
     async def private_message(self, update, context):
-        if self._private_operator(update):
-            if update.message.text.strip() == "قبض":
-                await self._open_private_card(update.message, context)
-            else:
-                await handle_finance_input(update, context)
+        if not self._private_operator(update):
+            return
+        message = update.message
+        text = normalize_arabic_text(message.text).strip()
+        customer_id = self._card_customer(getattr(message, "reply_to_message", None), context.bot.id)
+        if customer_id is not None:
+            await self._card_action(context, message, customer_id, text)
+        elif text == "قبض":
+            await self._open_private_card(message, context)
+        else:
+            await handle_finance_input(update, context)
+
+    def _valid_customer(self, customer_id):
+        return 0 < customer_id < 2**52 and customer_id not in {self.owner_id, self.support_id}
+
+    def _card_customer(self, message, bot_id):
+        author = getattr(message, "from_user", None)
+        if not author or author.id != bot_id:
+            return None
+        lines = (getattr(message, "text", None) or "").splitlines()
+        if len(lines) != 3 or lines[0] != CARD_TITLE:
+            return None
+        match = CARD_CUSTOMER.fullmatch(lines[-1])
+        return int(match[1]) if match and self._valid_customer(int(match[1])) else None
+
+    async def _card_action(self, context, message, customer_id, text):
+        if text == "قبض":
+            await self._open_private_card(message, context, customer_id=customer_id)
+            return
+        if text not in {"سكربتا", "سكريبتا", "scripta", "باقات", "الباقات"}:
+            await message.reply_text("اكتب «باقات» حتى ترسل عرض سكربتا، أو «قبض» حتى تفتح بطاقة القبض.")
+            return
+        try:
+            offer = await self._offer()
+            if not offer:
+                raise FinanceError("ماكو باقات ظاهرة للزبائن حالياً. راجع كتالوج سكربتا.")
+            connection_id = await self._active_support_connection(context.bot)
+            pending = self.greetings.pop((connection_id, customer_id), None)
+            if pending:
+                pending.schedule_removal()
+            await context.bot.send_message(
+                business_connection_id=connection_id, chat_id=customer_id, **telegram_offer_text(offer),
+            )
+        except FinanceError as exc:
+            await message.reply_text(f"⚠️ {exc}")
+            return
+        except Exception:
+            logger.exception("Could not confirm sending the Scripta offer")
+            await message.reply_text("⚠️ ما تأكد إرسال الباقات. راجع محادثة الزبون وصلاحية الرد قبل ما تعيد الإرسال.")
+            return
+        await message.reply_text("✅ انرسلت باقات سكربتا للزبون.")
 
     async def private_photo(self, update, context):
         if not self._private_operator(update):
@@ -121,9 +239,7 @@ class ScriptaSupport:
 
     async def _open_income(self, context, *, customer_id=None, customer_name=None,
                            customer_username=None, connection_id=None, photo_id=None):
-        if customer_id is not None and (
-            not 0 < customer_id < 2**52 or customer_id in {self.owner_id, self.support_id}
-        ):
+        if customer_id is not None and not self._valid_customer(customer_id):
             raise FinanceError("اختَر زبوناً من حساب دعم سكربتا.")
         product = await run_io(self.product)
         if not product:
@@ -147,6 +263,13 @@ class ScriptaSupport:
 
     async def _can_auto_reply(self):
         return not self.quiet() and not await run_io(self.paused)
+
+    async def _offer(self):
+        product = await run_io(self.product)
+        if not product:
+            return None
+        plans = await run_io(self.plans, str(product["id"]))
+        return format_customer_catalog_reply(product, plans)
 
     async def _send_greeting(self, context):
         key, reply = context.job.data
@@ -179,11 +302,7 @@ class ScriptaSupport:
         if not (price_request or greeting or "شكر" in categories) or not await self._can_auto_reply():
             return
         if price_request:
-            product = await run_io(self.product)
-            if not product:
-                return
-            plans = await run_io(self.plans, str(product["id"]))
-            offer = format_customer_catalog_reply(product, plans)
+            offer = await self._offer()
             if not offer:
                 return
             reply = f"{greeting}\n\n{offer}" if greeting else offer

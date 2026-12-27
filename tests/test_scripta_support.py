@@ -99,3 +99,46 @@ class ScriptaSupportTests(unittest.IsolatedAsyncioTestCase):
             self.update.effective_chat.type = "group"
             await self.support.private_photo(self.update, self.context)
         income.assert_awaited_once()
+
+    async def test_manage_bot_opens_card_with_scripta_button_and_sends_to_card_customer(self):
+        self.bot.id = 6
+        self.update.effective_user = NS(id=8)
+        self.update.effective_chat = NS(id=8, type="private")
+        self.update.message = NS(reply_text=AsyncMock())
+        self.context.args = ["bizChat1234"]
+        with patch("scripta_support.keyboard", side_effect=lambda rows: rows):
+            self.assertTrue(await self.support.private_start(self.update, self.context))
+        rendered = self.update.message.reply_text.await_args
+        self.assertIn(("🌿 سكربتا", "scripta:offer"), rendered.kwargs["reply_markup"][0])
+        card = NS(from_user=NS(id=6), text=rendered.args[0], reply_text=AsyncMock())
+        self.update.callback_query = NS(data="scripta:offer", message=card, answer=AsyncMock())
+        self.bot.get_business_connection.return_value = NS(id="scripta", user=NS(id=8), is_enabled=True)
+        with patch.object(self.support, "_stored_connection_ids", return_value=["scripta"]):
+            await self.support.private_callback(self.update, self.context)
+        sent = self.bot.send_message.await_args.kwargs
+        self.assertEqual((sent["chat_id"], sent["business_connection_id"], sent["parse_mode"]), (1234, "scripta", "HTML"))
+        self.assertIn("Standard", sent["text"])
+        card.reply_text.assert_awaited_once()
+
+    async def test_reply_to_card_cannot_send_using_another_business_account(self):
+        self.bot.id = 6
+        self.update.effective_user = NS(id=8)
+        self.update.effective_chat = NS(id=8, type="private")
+        card = NS(from_user=NS(id=6), text="إدارة زبون سكربتا\nالتفاصيل\nمعرّف تليگرام 1234")
+        self.update.message = NS(text="باقات", reply_to_message=card, reply_text=AsyncMock())
+        self.bot.get_business_connection.return_value = NS(id="medbox", user=NS(id=7), is_enabled=True)
+        with patch.object(self.support, "_stored_connection_ids", return_value=["medbox"]):
+            await self.support.private_message(self.update, self.context)
+        self.bot.send_message.assert_not_awaited()
+        self.update.message.reply_text.assert_awaited_once()
+
+    async def test_reply_to_old_card_uses_its_customer_instead_of_latest_card(self):
+        self.bot.id = 6
+        self.update.effective_user = NS(id=8)
+        self.update.effective_chat = NS(id=8, type="private")
+        card = NS(from_user=NS(id=6), text="إدارة زبون سكربتا\nالتفاصيل\nمعرّف تليگرام 2345")
+        self.update.message = NS(text="سكربتا", reply_to_message=card, reply_text=AsyncMock())
+        self.support.support_connection_id = "scripta"
+        self.bot.get_business_connection.return_value = NS(id="scripta", user=NS(id=8), is_enabled=True)
+        await self.support.private_message(self.update, self.context)
+        self.assertEqual(self.bot.send_message.await_args.kwargs["chat_id"], 2345)
