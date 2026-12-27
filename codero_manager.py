@@ -65,10 +65,26 @@ async def deliver_commission_notices(context):
         if not notice:
             return
         try:
+            member = await run_io(_member, notice["member_id"])
+            link = support_referral_url(_services.support_url, member["code"])
+        except Exception:
+            # Nothing has been sent, so it is safe to retry the lookup.
+            retry_at = datetime.now(timezone.utc) + timedelta(minutes=1)
+            await run_io(_finish_commission_notice, notice, "pending", next_at=retry_at.isoformat())
+            logger.exception("Could not prepare Codero referral link for sale %s", notice["sale_id"])
+            continue
+        try:
             message = await context.bot.send_message(
                 chat_id=notice["member_id"],
-                text=(f"💰 انضافت عمولة كوديرو بقيمة {notice['amount']:,} د.ع لرصيدك.\n"
-                      f"رصيدك المتاح الآن {notice['balance']:,} د.ع."),
+                text=(
+                    f"مبروك 🌿 انضافت عمولة كوديرو بقيمة {notice['amount']:,} د.ع لرصيدك.\n"
+                    f"رصيدك المتاح الآن {notice['balance']:,} د.ع.\n\n"
+                    "تگدر تشارك رابطك ويّا أصدقائك حتى يستفيدون من الخصم وتكسب عمولة على مشترياتهم المؤهلة.\n"
+                    f'<a href="{escape(link)}">رابط الإحالة الخاص بك</a>\n'
+                    f"{escape(link)}"
+                ),
+                parse_mode="HTML",
+                disable_web_page_preview=True,
             )
         except RetryAfter as exc:
             delay = exc.retry_after
