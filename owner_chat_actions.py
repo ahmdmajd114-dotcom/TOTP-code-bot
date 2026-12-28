@@ -86,7 +86,7 @@ async def send_customer_text(context, target, text, *, include_draft=False):
     message = telegram_offer_text(text)
     try:
         await context.bot.send_message(business_connection_id=connection, chat_id=chat_id, **message)
-        return
+        return True
     except Exception as exc:
         reason = _business_send_error(exc)
         if not reason:
@@ -96,7 +96,7 @@ async def send_customer_text(context, target, text, *, include_draft=False):
             if current and current != connection:
                 try:
                     await context.bot.send_message(business_connection_id=current, chat_id=chat_id, **message)
-                    return
+                    return True
                 except Exception as retry_exc:
                     reason = _business_send_error(retry_exc)
                     if not reason:
@@ -111,6 +111,7 @@ async def send_customer_text(context, target, text, *, include_draft=False):
     await context.bot.send_message(chat_id=_services.owner_id, text=f"⚠️ ما انرسلت الرسالة للزبون. {detail}")
     if include_draft:
         await context.bot.send_message(chat_id=_services.owner_id, **message)
+    return False
 
 
 async def handle_start(update, context):

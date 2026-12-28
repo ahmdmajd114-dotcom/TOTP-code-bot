@@ -11776,11 +11776,11 @@ async def dispatch_customer_owner_shortcut(update, context, bm, text, *, private
         return True
     # اختصارات المنتجات: «ج» يختار ChatGPT، وأي منتج آخر يحتاج اسمه
     # أو أحد أسمائه البديلة كاملاً كما هو مسجل في مركز التحكم.
-    product = find_owner_catalog_shortcut(text, (await run_io(lambda: get_catalog_products())))
+    product_text, quote_discount = codero_manager.split_owner_discount_shortcut(text)
+    product = find_owner_catalog_shortcut(product_text, (await run_io(lambda: get_catalog_products())))
     if product:
-        product_reply = format_customer_catalog_reply(
-            product, (await run_io(lambda: get_catalog_plans(str(product["id"]))))
-        )
+        plans = await run_io(lambda: get_catalog_plans(str(product["id"])))
+        product_reply = format_customer_catalog_reply(product, plans)
         if not product_reply:
             await context.bot.send_message(
                 chat_id=OWNER_USER_ID,
@@ -11788,14 +11788,24 @@ async def dispatch_customer_owner_shortcut(update, context, bm, text, *, private
             )
             return True
         try:
+            discount = codero_manager.discounted_product_message(plans) if quote_discount else None
             if private:
-                await owner_chat_actions.send_customer_text(context, bm, product_reply, include_draft=True)
+                sent = await owner_chat_actions.send_customer_text(context, bm, product_reply, include_draft=True)
+                if discount:
+                    if sent:
+                        await owner_chat_actions.send_customer_text(context, bm, discount, include_draft=True)
+                    else:
+                        await context.bot.send_message(chat_id=OWNER_USER_ID, text=discount)
                 return True
             await context.bot.send_message(
                 business_connection_id=bm.business_connection_id,
                 chat_id=chat_id,
                 **telegram_offer_text(product_reply),
             )
+            if discount:
+                await context.bot.send_message(
+                    business_connection_id=bm.business_connection_id, chat_id=chat_id, text=discount,
+                )
         except Exception:
             logger.exception("Failed to send owner-requested catalog product to %s", chat_id)
             await context.bot.send_message(

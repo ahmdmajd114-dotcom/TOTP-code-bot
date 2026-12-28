@@ -82,6 +82,19 @@ class CoderoWithdrawalNoticeTests(unittest.TestCase):
                 if expected:
                     self.assertEqual(fields["reply_markup"][0][0][1], "withdraw")
 
+    def test_owner_explicit_discount_quote_for_live_product_prices(self):
+        from catalog_logic import find_owner_catalog_shortcut
+        products = [{"name": "ChatGPT", "aliases": ["جات"], "is_active": True}]
+        for command in ("جات كوديرو", "ج كوديرو", "ChatGPT Codero"):
+            product_text, discount = codero.split_owner_discount_shortcut(command)
+            self.assertTrue(discount)
+            self.assertEqual(find_owner_catalog_shortcut(product_text, products), products[0])
+        self.assertEqual(codero.split_owner_discount_shortcut("جات"), ("جات", False))
+        self.assertEqual(codero.discounted_product_message([
+            {"name": "شهر", "price": 8000, "is_active": True},
+            {"name": "قديم", "price": 20000, "is_active": False},
+        ]), "مع خصم ٢٠٪ يصير 6,400 د.ع")
+
 
 @unittest.skipUnless(os.environ.get("CODERO_TEST_DSN"), "Set CODERO_TEST_DSN to isolated PostgreSQL with Codero installed")
 class CoderoTransactions(unittest.TestCase):

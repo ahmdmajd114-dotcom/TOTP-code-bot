@@ -7,6 +7,7 @@ import re
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from catalog_logic import format_customer_catalog_reply, split_plan_display_names
+from intent_fallback import normalize_arabic_text
 from financial_ledger import FinanceError, ledger, money
 from runtime_scheduler import background_job, run_io
 
@@ -202,6 +203,13 @@ def discounted_product_message(plans):
         f"{split_plan_display_names(plan['name'])[0]} — {discounted_price(plan)}"
         for plan in visible
     )
+
+
+def split_owner_discount_shortcut(text):
+    """Recognize an explicit manual quote without claiming a referral."""
+    normalized = normalize_arabic_text(text)
+    match = re.fullmatch(r"(.+?)\s+(?:كوديرو|codero)", normalized)
+    return (match[1], True) if match else (text, False)
 
 
 def customer_discount_quote(customer_id, plans):
