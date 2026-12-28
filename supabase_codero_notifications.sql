@@ -11,15 +11,19 @@ create table if not exists public.codero_commission_notices (
   next_at timestamptz not null default now(),
   claimed_at timestamptz,
   message_id bigint,
+  withdrawal_threshold_reached boolean not null default false,
   primary key(owner_id,sale_id),
   foreign key(owner_id,sale_id) references public.finance_operations(owner_id,id),
   foreign key(owner_id,member_id) references public.codero_members(owner_id,user_id)
 );
+alter table public.codero_commission_notices
+  add column if not exists withdrawal_threshold_reached boolean not null default false;
 create index if not exists codero_commission_notices_due
   on public.codero_commission_notices(owner_id,next_at,sale_id) where status='pending';
 
 create or replace function public.codero_queue_commission_notice()
 returns trigger language plpgsql set search_path=public as $$
+declare current_balance bigint;
 begin
   if new.sale_id is not distinct from old.sale_id then return new; end if;
   if old.sale_id is not null then
@@ -27,8 +31,10 @@ begin
       where owner_id=old.owner_id and sale_id=old.sale_id and status='pending';
   end if;
   if new.sale_id is not null and new.commission>0 then
-    insert into codero_commission_notices(owner_id,sale_id,member_id,amount)
-      values(new.owner_id,new.sale_id,new.member_id,new.commission)
+    current_balance := codero_balance(new.owner_id,new.member_id);
+    insert into codero_commission_notices(owner_id,sale_id,member_id,amount,withdrawal_threshold_reached)
+      values(new.owner_id,new.sale_id,new.member_id,new.commission,
+        current_balance>=5000 and current_balance-new.commission+old.commission<5000)
       on conflict(owner_id,sale_id) do nothing;
   end if;
   return new;

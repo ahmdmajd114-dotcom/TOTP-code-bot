@@ -67,6 +67,22 @@ class CoderoMemberListTests(unittest.IsolatedAsyncioTestCase):
         show.assert_not_awaited()
 
 
+class CoderoWithdrawalNoticeTests(unittest.TestCase):
+    def test_withdrawal_button_only_on_crossing_with_available_balance(self):
+        with patch.object(codero, "_button", side_effect=lambda label, action: (label, action)), patch.object(
+            codero, "_markup", side_effect=lambda rows: rows,
+        ):
+            for crossed, balance, expected in [(True, 5000, True), (True, 6400, True),
+                                               (False, 6400, False), (True, 4999, False)]:
+                fields = codero._commission_message({
+                    "amount": 1280, "balance": balance, "withdrawal_threshold_reached": crossed,
+                }, "https://t.me/example")
+                self.assertEqual("reply_markup" in fields, expected)
+                self.assertEqual("أصبح بإمكانك سحب رصيدك" in fields["text"], expected)
+                if expected:
+                    self.assertEqual(fields["reply_markup"][0][0][1], "withdraw")
+
+
 @unittest.skipUnless(os.environ.get("CODERO_TEST_DSN"), "Set CODERO_TEST_DSN to isolated PostgreSQL with Codero installed")
 class CoderoTransactions(unittest.TestCase):
     def sql(self, query, ok=True):
@@ -120,6 +136,16 @@ class CoderoTransactions(unittest.TestCase):
         self.assertEqual(self.claim(123, "ali_11_medbox.codero"), "used")
         self.assertEqual(self.balance(), 8000)
         self.assertEqual(self.treasury(), 140000)
+
+    def test_withdrawal_crossing_is_saved_per_commission_even_if_messages_wait(self):
+        if self.sql("select count(*) from information_schema.columns where table_schema='public' and table_name='codero_commission_notices' and column_name='withdrawal_threshold_reached'") != "1":
+            self.skipTest("Requires updated commission notice schema")
+        for customer in (123, 124, 125):
+            self.claim(customer)
+            self.post("sale", f"PAY-THRESHOLD-{customer}", customer_id=customer, sales=20000,
+                      quoted_sales=25000, discount=5000, product="Test",
+                      codero_code="ali_medbox.codero", payments=[{"wallet": "ماستر", "amount": 20000}])
+        self.assertEqual(self.sql(f"select withdrawal_threshold_reached from codero_commission_notices where owner_id={self.owner} order by sale_id"), "f\nt\nf")
 
     def test_simultaneous_receipts_cannot_redeem_twice(self):
         self.claim(123)

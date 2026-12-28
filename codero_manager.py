@@ -51,6 +51,24 @@ def _finish_commission_notice(notice, status, **fields):
      .eq("status", "sending").eq("claimed_at", notice["claimed_at"]).execute())
 
 
+def _commission_message(notice, link):
+    text = (
+        f"مبروك 🌿 انضافت عمولة كوديرو بقيمة {notice['amount']:,} د.ع لرصيدك.\n"
+        f"رصيدك المتاح الآن {notice['balance']:,} د.ع.\n\n"
+        "تگدر تشارك رابطك ويّا أصدقائك حتى يستفيدون من الخصم وتكسب عمولة على مشترياتهم المؤهلة.\n"
+        f'<a href="{escape(link)}">رابط الإحالة الخاص بك</a>\n'
+        f"{escape(link)}"
+    )
+    fields = {"text": text, "parse_mode": "HTML", "disable_web_page_preview": True}
+    if notice.get("withdrawal_threshold_reached") and notice["balance"] >= 5000:
+        fields["text"] += (
+            "\n\nمبروك 🌿 أصبح بإمكانك سحب رصيدك من كوديرو!\n\n"
+            "اضغط الزر أدناه لتقديم طلب السحب."
+        )
+        fields["reply_markup"] = _markup([[_button("💸 اسحب رصيدك", "withdraw")]])
+    return fields
+
+
 @background_job
 async def deliver_commission_notices(context):
     """Send notices only for committed commissions, independent of Sheets."""
@@ -77,15 +95,7 @@ async def deliver_commission_notices(context):
         try:
             message = await context.bot.send_message(
                 chat_id=notice["member_id"],
-                text=(
-                    f"مبروك 🌿 انضافت عمولة كوديرو بقيمة {notice['amount']:,} د.ع لرصيدك.\n"
-                    f"رصيدك المتاح الآن {notice['balance']:,} د.ع.\n\n"
-                    "تگدر تشارك رابطك ويّا أصدقائك حتى يستفيدون من الخصم وتكسب عمولة على مشترياتهم المؤهلة.\n"
-                    f'<a href="{escape(link)}">رابط الإحالة الخاص بك</a>\n'
-                    f"{escape(link)}"
-                ),
-                parse_mode="HTML",
-                disable_web_page_preview=True,
+                **_commission_message(notice, link),
             )
         except RetryAfter as exc:
             delay = exc.retry_after
@@ -430,6 +440,10 @@ async def _handle_callback(query, context):
                                  reply_markup=_markup(rows + [[_button("رجوع", "home")]]))
     elif action == "withdraw":
         balance = await run_io(lambda: _rpc("balance", p_user=user.id))
+        current = await run_io(lambda: _rows("payouts").eq("member_id", user.id).in_("status", ["pending", "processing"]).limit(1).execute().data)
+        if current:
+            await _show_payout(message, current[0], owner=False)
+            return
         if balance < 5000:
             await message.reply_text("رصيدك المتاح أقل من ٥,٠٠٠ د.ع.", reply_markup=_home())
             return
