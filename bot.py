@@ -26,6 +26,7 @@ import asyncio
 from catalog_read_cache import catalog_read
 from performance_diagnostics import configure_performance, show_performance
 import codero_manager
+import customer_chat_menu
 import owner_chat_actions
 from scripta_offer import SCRIPTA_SUPPORT_SOURCE, is_direct_scripta_inquiry, is_scripta, telegram_offer_text
 from scripta_support import ScriptaSupport
@@ -12775,6 +12776,15 @@ def main() -> None:
     # أمر /start — يرسل لوحة المفاتيح الثابتة (مصروف/دخل/إضافة حساب)
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CallbackQueryHandler(owner_chat_actions.handle_callback, pattern=r"^managechat:"))
+    app.add_handler(CallbackQueryHandler(
+        customer_chat_menu.callback_handler(
+            owner_id=OWNER_USER_ID,
+            scripta_id=scripta_operator_id,
+            payment_text=lambda: format_customer_payment_methods(get_payment_methods()),
+            scripta_offer=_scripta_support.customer_offer if _scripta_support else None,
+        ),
+        pattern=customer_chat_menu.CALLBACK_PATTERN,
+    ))
     app.add_handler(CommandHandler("codero", codero_manager.owner_panel))
     app.add_handler(CallbackQueryHandler(codero_manager.handle_codero_callback, pattern=r"^codero:"))
     app.add_handler(MessageHandler(

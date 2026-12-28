@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from typing import Callable
 
 from account_delivery import open_delivery_request
+from customer_chat_menu import menu_command, send_menu
 from debt_manager import cancel_debt_input, start_debt_for_customer
 from expense_manager import start_expense
 from finance_ui import keyboard, suspend_finance_inputs
@@ -129,7 +130,7 @@ async def handle_start(update, context):
         handle = f" (@{username})" if username else ""
         await update.message.reply_text(
             f"{CARD_TITLE}\n{_name(customer)}{handle}\n"
-            f"تگدر ترد على البطاقة باختصارك المعتاد.\nمعرّف تليگرام {chat_id}",
+            f"تگدر ترد على البطاقة باختصارك المعتاد أو بـ«أرسل القائمة».\nمعرّف تليگرام {chat_id}",
             reply_markup=keyboard([
                 [(ACTIONS[action], f"managechat:{action}:{chat_id}") for action in ("income", "debt", "expense")],
                 [(ACTIONS["delivery"], f"managechat:delivery:{chat_id}")],
@@ -231,6 +232,13 @@ async def _handle_card_reply(update, context, message, reply):
     chat_id = int(match[1])
     try:
         customer = await run_io(_customer, chat_id)
+        command = menu_command(message.text)
+        if command:
+            await send_menu(
+                context.bot, message, scope="medbox", operator_id=_services.owner_id,
+                customer_id=chat_id, connection_id=customer["business_connection_id"], pin=command == "pin",
+            )
+            return True
         target = SimpleNamespace(
             chat=SimpleNamespace(id=chat_id, full_name=_name(customer), first_name=None,
                                  username=customer.get("username")),

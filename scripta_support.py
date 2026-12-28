@@ -6,6 +6,7 @@ import re
 from typing import Callable
 
 from catalog_logic import format_customer_catalog_reply
+from customer_chat_menu import menu_command, send_menu
 from financial_ledger import FinanceError, ledger
 from finance_ui import handle_finance_input, keyboard
 from income_manager import start_income
@@ -137,7 +138,7 @@ class ScriptaSupport:
                 await update.message.reply_text("اختَر محادثة زبون من حساب دعم سكربتا.")
                 return True
             await update.message.reply_text(
-                f"{CARD_TITLE}\nتگدر ترد على البطاقة بـ«باقات» أو «قبض».\nمعرّف تليگرام {customer_id}",
+                f"{CARD_TITLE}\nتگدر ترد على البطاقة بـ«باقات» أو «قبض» أو «أرسل القائمة».\nمعرّف تليگرام {customer_id}",
                 reply_markup=keyboard([[("🌿 سكربتا", "scripta:offer"),
                                         ("💵 قبض", "scripta:customer_income")]]),
             )
@@ -190,6 +191,19 @@ class ScriptaSupport:
         return int(match[1]) if match and self._valid_customer(int(match[1])) else None
 
     async def _card_action(self, context, message, customer_id, text):
+        command = menu_command(text)
+        if command:
+            try:
+                connection_id = await self._active_support_connection(context.bot)
+            except Exception:
+                logger.warning("Could not resolve Scripta connection for shared menu", exc_info=True)
+                await message.reply_text("اتصال دعم سكربتا مو متاح هسّه. راجع إعداد الربط.")
+                return
+            await send_menu(
+                context.bot, message, scope="scripta", operator_id=self.support_id,
+                customer_id=customer_id, connection_id=connection_id, pin=command == "pin",
+            )
+            return
         if text == "قبض":
             await self._open_private_card(message, context, customer_id=customer_id)
             return
@@ -197,7 +211,7 @@ class ScriptaSupport:
             await message.reply_text("اكتب «باقات» حتى ترسل عرض سكربتا، أو «قبض» حتى تفتح بطاقة القبض.")
             return
         try:
-            offer = await self._offer()
+            offer = await self.customer_offer()
             if not offer:
                 raise FinanceError("ماكو باقات ظاهرة للزبائن حالياً. راجع كتالوج سكربتا.")
             connection_id = await self._active_support_connection(context.bot)
@@ -264,7 +278,7 @@ class ScriptaSupport:
     async def _can_auto_reply(self):
         return not self.quiet() and not await run_io(self.paused)
 
-    async def _offer(self):
+    async def customer_offer(self):
         product = await run_io(self.product)
         if not product:
             return None
@@ -302,7 +316,7 @@ class ScriptaSupport:
         if not (price_request or greeting or "شكر" in categories) or not await self._can_auto_reply():
             return
         if price_request:
-            offer = await self._offer()
+            offer = await self.customer_offer()
             if not offer:
                 return
             reply = f"{greeting}\n\n{offer}" if greeting else offer
