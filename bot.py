@@ -12782,6 +12782,7 @@ def main() -> None:
             scripta_id=scripta_operator_id,
             payment_text=lambda: format_customer_payment_methods(get_payment_methods()),
             scripta_offer=_scripta_support.customer_offer if _scripta_support else None,
+            products=get_catalog_products, product=get_catalog_product, plans=get_catalog_plans,
         ),
         pattern=customer_chat_menu.CALLBACK_PATTERN,
     ))

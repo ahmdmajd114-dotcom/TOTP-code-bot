@@ -3,14 +3,16 @@
 from functools import partial
 import logging
 
+from catalog_logic import format_customer_catalog_reply
 from intent_fallback import normalize_arabic_text
 from runtime_scheduler import run_io
 from scripta_offer import telegram_offer_text
 
 
 logger = logging.getLogger(__name__)
-CALLBACK_PATTERN = r"^customer_menu:(?:medbox:(?:home|payment)|scripta:(?:home|plans))$"
-CATALOG_URL = "https://totp-code-bot.onrender.com/catalog"
+CALLBACK_PATTERN = (
+    r"^customer_menu:(?:medbox:(?:home|payment|products|p:[0-9a-f-]{36})|scripta:(?:home|plans))$"
+)
 
 
 def menu_command(text):
@@ -26,7 +28,7 @@ def _home(scope):
     else:
         title = "MedBox Pro"
         buttons = [
-            InlineKeyboardButton("الباقات", url=CATALOG_URL),
+            InlineKeyboardButton("الباقات", callback_data="customer_menu:medbox:products"),
             InlineKeyboardButton("طرق الدفع", callback_data="customer_menu:medbox:payment"),
         ]
     return {"text": title, "reply_markup": InlineKeyboardMarkup([buttons])}
@@ -61,12 +63,14 @@ async def send_menu(bot, private_message, *, scope, operator_id, customer_id, co
     await private_message.reply_text("انرسلت القائمة بمحادثة الزبون.")
 
 
-def callback_handler(*, owner_id, scripta_id, payment_text, scripta_offer):
+def callback_handler(*, owner_id, scripta_id, payment_text, scripta_offer, products, product, plans):
     return partial(_handle_callback, owner_id=owner_id, scripta_id=scripta_id,
-                   payment_text=payment_text, scripta_offer=scripta_offer)
+                   payment_text=payment_text, scripta_offer=scripta_offer,
+                   products=products, product=product, plans=plans)
 
 
-async def _handle_callback(update, context, *, owner_id, scripta_id, payment_text, scripta_offer):
+async def _handle_callback(update, context, *, owner_id, scripta_id, payment_text, scripta_offer,
+                           products, product, plans):
     from telegram import InlineKeyboardButton, InlineKeyboardMarkup
     from telegram.error import BadRequest
 
@@ -76,7 +80,7 @@ async def _handle_callback(update, context, *, owner_id, scripta_id, payment_tex
     if not connection_id:
         await query.answer("افتح القائمة من محادثة الدعم.")
         return
-    _, scope, action = query.data.split(":")
+    _, scope, action = query.data.split(":", 2)
     operator_id = owner_id if scope == "medbox" else scripta_id
     if query.from_user.id not in (operator_id, message.chat.id):
         await query.answer("القائمة تخص هالمحادثة.")
@@ -88,14 +92,32 @@ async def _handle_callback(update, context, *, owner_id, scripta_id, payment_tex
             return
         if action == "home":
             fields = _home(scope)
+        elif action == "products":
+            rows = [
+                [InlineKeyboardButton(item["name"], callback_data=f"customer_menu:medbox:p:{item['id']}")]
+                for item in await run_io(products) if item.get("is_active")
+            ]
+            text = "اختَر المنتج حتى تشوف باقاته وأسعاره." if rows else "ماكو منتجات متاحة حالياً."
+            rows.append([InlineKeyboardButton("◀️ رجوع", callback_data="customer_menu:medbox:home")])
+            fields = {"text": text, "reply_markup": InlineKeyboardMarkup(rows)}
         else:
-            text = await run_io(payment_text) if action == "payment" else await scripta_offer()
+            back = f"customer_menu:{scope}:home"
+            if action.startswith("p:"):
+                product_id = action[2:]
+                item = await run_io(product, product_id)
+                text = None
+                if item and item.get("is_active"):
+                    text = format_customer_catalog_reply(item, await run_io(plans, product_id))
+                text = text or "باقات هذا المنتج غير متاحة حالياً."
+                back = "customer_menu:medbox:products"
+            else:
+                text = await run_io(payment_text) if action == "payment" else await scripta_offer()
             if not text:
                 await query.answer("المعلومات مو متاحة حالياً.", show_alert=True)
                 return
             fields = telegram_offer_text(text)
             fields["reply_markup"] = InlineKeyboardMarkup([[
-                InlineKeyboardButton("◀️ رجوع", callback_data=f"customer_menu:{scope}:home"),
+                InlineKeyboardButton("◀️ رجوع", callback_data=back),
             ]])
         await context.bot.edit_message_text(
             chat_id=message.chat.id, message_id=message.message_id,
