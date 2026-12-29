@@ -76,7 +76,7 @@ class DeliveryAccountsMenuTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(ad, "rpc") as rpc, patch("finance_ui.suspend_finance_inputs"):
             await ad.show_admin(message, context)
             self.assertEqual(message.reply_text.await_args.kwargs["reply_markup"], [
-                [("عرض الحسابات الموجودة", "deliveryadmin:accounts:0")],
+                [("عرض الحسابات الموجودة", "deliveryadmin:search")],
                 [("➕ إضافة حساب", "deliveryadmin:add")],
             ])
             await ad.handle_admin_callback(SimpleNamespace(callback_query=query), context)
@@ -90,17 +90,42 @@ class DeliveryAccountsMenuTests(unittest.IsolatedAsyncioTestCase):
                    "capacity": 4, "enabled": True, "occupancy": {"seats": 1, "held": 0, "unreviewed": 0}}
         message = SimpleNamespace(reply_text=AsyncMock())
         context = SimpleNamespace(user_data={})
-        query = SimpleNamespace(from_user=SimpleNamespace(id=7), data="deliveryadmin:accounts:0",
+        query = SimpleNamespace(from_user=SimpleNamespace(id=7), data="deliveryadmin:search",
                                 answer=AsyncMock(), message=message)
         with patch.object(ad, "_services", SimpleNamespace(owner_id=7)), \
                 patch.object(ad, "keyboard", side_effect=lambda rows: rows), \
-                patch.object(ad, "rpc", return_value={"accounts": [account]}):
+                patch.object(ad, "rpc", return_value={"accounts": [account]}) as rpc:
             await ad.handle_admin_callback(SimpleNamespace(callback_query=query), context)
+            rpc.assert_not_called()
+            self.assertIn("أرسل إيميل", message.reply_text.await_args.args[0])
+            _, query.data = message.reply_text.await_args.kwargs["reply_markup"][0][0]
+            await ad.handle_admin_callback(SimpleNamespace(callback_query=query), context)
+            self.assertNotIn("delivery_admin_input", context.user_data)
             _, query.data = message.reply_text.await_args.kwargs["reply_markup"][0][0]
             await ad.handle_admin_callback(SimpleNamespace(callback_query=query), context)
         self.assertIn("test@example.com", message.reply_text.await_args.args[0])
         self.assertTrue(any(label == "تعديل السعة"
                             for row in message.reply_text.await_args.kwargs["reply_markup"] for label, _ in row))
+
+    async def test_email_search_opens_matching_account_only_and_allows_retry(self):
+        account = {"id": str(uuid.uuid4()), "email": "test+alias@example.com", "code": "test",
+                   "capacity": 4, "enabled": True, "occupancy": {"seats": 1, "held": 0, "unreviewed": 0}}
+        message = SimpleNamespace(text="test@example.com", reply_text=AsyncMock())
+        update = SimpleNamespace(effective_user=SimpleNamespace(id=7), message=message)
+        context = SimpleNamespace(user_data={"delivery_admin_input": "search"})
+        with patch.object(ad, "_services", SimpleNamespace(owner_id=7)), \
+                patch.object(ad, "keyboard", side_effect=lambda rows: rows), \
+                patch.object(ad, "rpc", return_value={"accounts": [account]}) as rpc:
+            self.assertTrue(await ad.handle_admin_input(update, context))
+            self.assertIn("ما لكيت", message.reply_text.await_args.args[0])
+            self.assertEqual(context.user_data["delivery_admin_input"], "search")
+            message.text = " TEST+ALIAS@EXAMPLE.COM "
+            self.assertTrue(await ad.handle_admin_input(update, context))
+        self.assertEqual([call.args for call in rpc.call_args_list], [("list",), ("list",)])
+        self.assertIn(account["email"], message.reply_text.await_args.args[0])
+        self.assertIn(("تعديل السعة", f"deliveryadmin:capacity:{ad.compact(account['id'])}"),
+                      message.reply_text.await_args.kwargs["reply_markup"][1])
+        self.assertNotIn("delivery_admin_input", context.user_data)
 
 
 class DeliveryFundingTests(unittest.IsolatedAsyncioTestCase):

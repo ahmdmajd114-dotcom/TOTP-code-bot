@@ -15,6 +15,7 @@ CHANNEL='https://t.me/+M8XsrznhCNJkNTA6'
 TERMS='https://totp-code-bot.onrender.com/terms'
 _services=None
 logger = logging.getLogger(__name__)
+ACCOUNT_EMAIL = re.compile(r'[^@\s]+@[^@\s]+\.[^@\s]+')
 
 
 @dataclass
@@ -109,7 +110,7 @@ def register_account(**data):
 
 def validate_account(state):
     email=state['email'].strip()
-    if not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+',email):raise FinanceError('اكتب إيميل صحيحاً.')
+    if not ACCOUNT_EMAIL.fullmatch(email):raise FinanceError('اكتب إيميل صحيحاً.')
     secret=re.sub(r'\s+','',state['secret']).upper().rstrip('=')
     if not re.fullmatch('[A-Z2-7]{16,128}',secret):raise FinanceError('المفتاح Base32 طويل، وليس كوداً مؤقتاً من ستة أرقام.')
     try:
@@ -483,9 +484,54 @@ async def show_admin(message,context):
                 'pending_shared_account','campaign_draft','pending_manual_subscription','pending_personal_reminder'):
         context.user_data.pop(key,None)
     await message.reply_text('حسابات التسليم', reply_markup=keyboard([
-        [('عرض الحسابات الموجودة','deliveryadmin:accounts:0')],
+        [('عرض الحسابات الموجودة','deliveryadmin:search')],
         [('➕ إضافة حساب','deliveryadmin:add')],
     ]))
+
+
+def account_search_keyboard():
+    return keyboard([
+        [('عرض كل الحسابات','deliveryadmin:accounts:0')],
+        [('◀️ رجوع','deliveryadmin:home')],
+    ])
+
+
+async def show_admin_account(message, account, legacy_holds, *, back='deliveryadmin:accounts:0'):
+    key = compact(account['id'])
+    rows = [
+        [('إيقاف/تفعيل التسليم والأكواد', f'deliveryadmin:toggle:{key}')],
+        [('تعديل السعة', f'deliveryadmin:capacity:{key}')],
+        [('تحديث كلمة المرور وTOTP', f'deliveryadmin:credentials:{key}')],
+    ]
+    for hold in legacy_holds:
+        if hold['account_id'] == account['id']:
+            customer_id = hold['customer_id']
+            rows.append([(f'مراجعة تحرير وصول {customer_id}', f'deliveryadmin:logout:{key}:{customer_id}')])
+    occupancy = account['occupancy']
+    await message.reply_text(
+        f"{account['email']}\n/link {account['code']}\n{'فعال' if account['enabled'] else 'متوقف'}"
+        f" | السعة {account['capacity']} | المشغول {occupancy['seats']} | المحجوز {occupancy['held']}"
+        f"\nوصول قديم/مكشوف يحتاج مراجعة {occupancy['unreviewed']}",
+        reply_markup=keyboard([*rows, [('رجوع', back)]]),
+    )
+
+
+async def search_admin_account(message, context, email):
+    if not ACCOUNT_EMAIL.fullmatch(email):
+        await message.reply_text('أرسل إيميل الحساب كاملاً.', reply_markup=account_search_keyboard())
+        return
+    try:
+        data = await run_io(rpc, 'list')
+    except FinanceError as exc:
+        await message.reply_text(f'⚠️ {exc}', reply_markup=account_search_keyboard())
+        return
+    matches = [account for account in data['accounts'] if account['email'].casefold() == email.casefold()]
+    if len(matches) != 1:
+        text = 'ما لكيت حساب بهالإيميل. جرّب إيميل ثاني.' if not matches else 'أكو أكثر من حساب بهالإيميل. اختَر من القائمة.'
+        await message.reply_text(text, reply_markup=account_search_keyboard())
+        return
+    await show_admin_account(message, matches[0], data.get('legacy_holds', []), back='deliveryadmin:search')
+    context.user_data.pop('delivery_admin_input', None)
 
 
 async def show_admin_accounts(message, page=0):
@@ -506,7 +552,7 @@ async def show_admin_accounts(message, page=0):
         [('عمليات التسليم والسجل','deliveryadmin:history:0')],
         [('📝 معاينة وتعديل روابط القالب','deliveryadmin:template')],
         [('📄 ملف تهيئة التسليم','deliveryadmin:sql'), ('📄 تهيئة متابعة الدخول','deliveryadmin:loginsql')],
-        [('◀️ رجوع','deliveryadmin:home')],
+        [('◀️ رجوع','deliveryadmin:search')],
     ])
     text = f'اختَر الحساب اللي تريد تديره. صفحة {page + 1}.' if accounts else 'ماكو حسابات مجهزة للتسليم بعد.'
     await message.reply_text(text, reply_markup=keyboard(rows))
@@ -548,13 +594,16 @@ async def handle_admin_callback(update,context):
             await q.message.reply_text('أرسل خمسة أسطر:\nالإيميل\nكلمة المرور\nمفتاح TOTP الطويل\nعدد المقاعد\nرمز الربط الإداري' if action=='add' else 'أرسل سطرين: رابط طريقة التسجيل ثم رابط القناة.',reply_markup=keyboard([[('إلغاء ورجوع','deliveryadmin:home')]]))
         elif action=='home':
             await show_admin(q.message,context)
+        elif action=='search':
+            context.user_data['delivery_admin_input']='search'
+            await q.message.reply_text('أرسل إيميل الحساب اللي تريد تديره.', reply_markup=account_search_keyboard())
         elif action.startswith('accounts:'):
             await show_admin_accounts(q.message,page=int(action[9:]))
         elif action.startswith('history:'):
             await show_admin_history(q.message,page=int(action[8:]))
         elif action.startswith(('account:','toggle:','capacity:','credentials:')):
             task,key=action.split(':',1);aid=expanded(key)
-            accounts=(await run_io(rpc,'list'))['accounts'];a=next(x for x in accounts if x['id']==aid)
+            data=await run_io(rpc,'list');a=next(x for x in data['accounts'] if x['id']==aid)
             if task=='toggle':
                 await run_io(rpc,'account',id=aid,revision=a['revision'],enabled=not a['enabled'])
                 await show_admin_accounts(q.message)
@@ -567,15 +616,7 @@ async def handle_admin_callback(update,context):
                 context.user_data['delivery_admin_input']='credentials'
                 context.user_data['delivery_admin_account']={'id':aid,'revision':a['revision'],'email':a['email'],'capacity':a['capacity'],'code':a['code']}
                 await q.message.reply_text(f"هذا الحساب مرتبط بـ{a['occupancy']['people']} شخص. التغيير لا يرسل بيانات جديدة لهم تلقائياً ولا يعيد المدد.\nأرسل سطرين: كلمة المرور الجديدة ثم مفتاح TOTP.\nأو ثلاثة أسطر لتعديل الإيميل أيضاً: الإيميل ثم كلمة المرور ثم المفتاح.\nإذا كلمة المرور ما تغيرت اكتب الحالية.",reply_markup=keyboard([[('رجوع','deliveryadmin:account:'+key)]]));return
-            rows=[[('إيقاف/تفعيل التسليم والأكواد','deliveryadmin:toggle:'+key)],[('تعديل السعة','deliveryadmin:capacity:'+key)],[('تحديث كلمة المرور وTOTP','deliveryadmin:credentials:'+key)]]
-            holds=(await run_io(rpc,'list')).get('legacy_holds',[])
-            for hold in holds:
-                if hold['account_id']==aid:rows.append([('مراجعة تحرير وصول '+str(hold['customer_id']),f"deliveryadmin:logout:{key}:{hold['customer_id']}")])
-            await q.message.reply_text(
-                f"{a['email']}\n/link {a['code']}\n{'فعال' if a['enabled'] else 'متوقف'}"
-                f" | السعة {a['capacity']} | المشغول {a['occupancy']['seats']} | المحجوز {a['occupancy']['held']}"
-                f"\nوصول قديم/مكشوف يحتاج مراجعة {a['occupancy']['unreviewed']}",
-                reply_markup=keyboard([*rows,[('رجوع','deliveryadmin:accounts:0')]]))
+            await show_admin_account(q.message, a, data.get('legacy_holds', []))
         elif action.startswith(('logout:','free:')):
             task,key,customer=action.split(':',2);aid=expanded(key)
             if task=='logout':
@@ -614,6 +655,9 @@ async def handle_admin_input(update,context):
         return True
     mode=context.user_data.get('delivery_admin_input')
     if not mode:return await handle_delivery_input(update,context)
+    if mode=='search':
+        await search_admin_account(msg, context, text)
+        return True
     try:
         lines=text.splitlines()
         if mode=='add':
