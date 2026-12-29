@@ -4,6 +4,7 @@ from datetime import datetime,timezone
 from html import escape
 from pathlib import Path
 import base64,re,uuid
+import logging
 
 from financial_ledger import BAGHDAD, FinanceError, source_id
 from finance_ui import keyboard,services
@@ -13,6 +14,7 @@ GUIDE='https://t.me/+IcHCjNi8_ilkZjdi'
 CHANNEL='https://t.me/+M8XsrznhCNJkNTA6'
 TERMS='https://totp-code-bot.onrender.com/terms'
 _services=None
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -468,21 +470,51 @@ async def handle_delivery_input(update,context):
     return True
 
 
-async def show_admin(message,context,page=0):
+async def show_admin(message,context):
     from finance_ui import suspend_finance_inputs
     from debt_manager import cancel_debt_input
     cancel_debt_input(context)
-    await run_io(suspend_finance_inputs)
-    for key in ('statistics_input','finance_report_input','pending_catalog_input','pending_payment_input','pending_shared_account','campaign_draft','pending_manual_subscription','pending_personal_reminder'):
+    try:
+        await run_io(suspend_finance_inputs)
+    except FinanceError:
+        logger.warning('Could not suspend financial input while opening delivery accounts')
+    for key in ('delivery_input','delivery_admin_input','delivery_admin_preview','delivery_admin_account',
+                'statistics_input','finance_report_input','pending_catalog_input','pending_payment_input',
+                'pending_shared_account','campaign_draft','pending_manual_subscription','pending_personal_reminder'):
         context.user_data.pop(key,None)
+    await message.reply_text('حسابات التسليم', reply_markup=keyboard([
+        [('عرض الحسابات الموجودة','deliveryadmin:accounts:0')],
+        [('➕ إضافة حساب','deliveryadmin:add')],
+    ]))
+
+
+async def show_admin_accounts(message, page=0):
+    accounts = (await run_io(rpc, 'list'))['accounts']
+    page_size = 8
+    page = max(0, min(page, (len(accounts) - 1) // page_size))
+    offset = page * page_size
+    rows = [[('إدارة ' + a['email'][:45], 'deliveryadmin:account:' + compact(a['id']))]
+            for a in accounts[offset:offset + page_size]]
+    nav = []
+    if page:
+        nav.append(('السابق', f'deliveryadmin:accounts:{page - 1}'))
+    if offset + page_size < len(accounts):
+        nav.append(('التالي', f'deliveryadmin:accounts:{page + 1}'))
+    if nav:
+        rows.append(nav)
+    rows.extend([
+        [('عمليات التسليم والسجل','deliveryadmin:history:0')],
+        [('📝 معاينة وتعديل روابط القالب','deliveryadmin:template')],
+        [('📄 ملف تهيئة التسليم','deliveryadmin:sql'), ('📄 تهيئة متابعة الدخول','deliveryadmin:loginsql')],
+        [('◀️ رجوع','deliveryadmin:home')],
+    ])
+    text = f'اختَر الحساب اللي تريد تديره. صفحة {page + 1}.' if accounts else 'ماكو حسابات مجهزة للتسليم بعد.'
+    await message.reply_text(text, reply_markup=keyboard(rows))
+
+
+async def show_admin_history(message, page=0):
     data=await run_io(rpc,'list')
-    text='🔗 تسليم الحسابات\nاستخدم /link رمز_الحساب داخل محادثة المستفيد.\n'
-    rows=[[('➕ تخزين/تجهيز حساب للتسليم','deliveryadmin:add')],[('📝 معاينة وتعديل روابط القالب','deliveryadmin:template')],[('📄 ملف تهيئة التسليم','deliveryadmin:sql')],[('📄 تهيئة متابعة الدخول','deliveryadmin:loginsql')]]
-    for a in data['accounts']:
-        text+=f"\n{a['email']}\n/link {a['code']}\n{'فعال' if a['enabled'] else 'متوقف'} | السعة {a['capacity']} | المشغول {a['occupancy']['seats']} | المحجوز {a['occupancy']['held']}\n"
-        rows.append([('إدارة '+a['email'][:45],'deliveryadmin:account:'+compact(a['id']))])
-    # Telegram length is bounded per page; every account is kept accessible.
-    for i in range(0,len(text),3500):await message.reply_text(text[i:i+3500])
+    rows=[]
     for r in data['pending']:
         rows.append([(f"{r['customer_id']} — {r['status']}",f"deliveryadmin:open:{compact(r['id'])}")])
     history=data.get('history',[]);page=max(0,min(page,max(0,(len(history)-1)//10)))
@@ -492,8 +524,9 @@ async def show_admin(message,context,page=0):
     if page:nav.append(('السابق','deliveryadmin:history:'+str(page-1)))
     if (page+1)*10<len(history):nav.append(('التالي','deliveryadmin:history:'+str(page+1)))
     if nav:rows.append(nav)
+    rows.append([('◀️ الحسابات الموجودة','deliveryadmin:accounts:0')])
     for offset in range(0,len(rows),40):
-        await message.reply_text('العمليات المعلقة محفوظة بعد إعادة التشغيل. الحسابات القديمة لا تُنقل مددها بالتخمين.',reply_markup=keyboard(rows[offset:offset+40]))
+        await message.reply_text('عمليات التسليم المعلّقة والسجل',reply_markup=keyboard(rows[offset:offset+40]))
 
 
 async def handle_admin_callback(update,context):
@@ -510,19 +543,22 @@ async def handle_admin_callback(update,context):
             with Path(__file__).with_name('supabase_login_assistance.sql').open('rb') as document:
                 await context.bot.send_document(chat_id=_services.owner_id,document=document,caption='شغّل الملف مرة واحدة في SQL Editor بمشروع المتجر لتفعيل حفظ متابعة الدخول. لا يغيّر المال أو مدد الاشتراكات.')
         elif action in ('add','template'):
+            context.user_data.pop('delivery_admin_preview',None)
             context.user_data['delivery_admin_input']=action
             await q.message.reply_text('أرسل خمسة أسطر:\nالإيميل\nكلمة المرور\nمفتاح TOTP الطويل\nعدد المقاعد\nرمز الربط الإداري' if action=='add' else 'أرسل سطرين: رابط طريقة التسجيل ثم رابط القناة.',reply_markup=keyboard([[('إلغاء ورجوع','deliveryadmin:home')]]))
         elif action=='home':
-            context.user_data.pop('delivery_admin_input',None);context.user_data.pop('delivery_admin_preview',None)
             await show_admin(q.message,context)
+        elif action.startswith('accounts:'):
+            await show_admin_accounts(q.message,page=int(action[9:]))
         elif action.startswith('history:'):
-            await show_admin(q.message,context,page=int(action[8:]))
+            await show_admin_history(q.message,page=int(action[8:]))
         elif action.startswith(('account:','toggle:','capacity:','credentials:')):
             task,key=action.split(':',1);aid=expanded(key)
             accounts=(await run_io(rpc,'list'))['accounts'];a=next(x for x in accounts if x['id']==aid)
             if task=='toggle':
                 await run_io(rpc,'account',id=aid,revision=a['revision'],enabled=not a['enabled'])
-                await show_admin(q.message,context);return
+                await show_admin_accounts(q.message)
+                return
             if task=='capacity':
                 context.user_data['delivery_admin_input']='capacity'
                 context.user_data['delivery_admin_account']={'id':aid,'revision':a['revision']}
@@ -535,15 +571,18 @@ async def handle_admin_callback(update,context):
             holds=(await run_io(rpc,'list')).get('legacy_holds',[])
             for hold in holds:
                 if hold['account_id']==aid:rows.append([('مراجعة تحرير وصول '+str(hold['customer_id']),f"deliveryadmin:logout:{key}:{hold['customer_id']}")])
-            await q.message.reply_text(f"{a['email']}\nالسعة {a['capacity']}\nوصول قديم/مكشوف يحتاج مراجعة {a['occupancy']['unreviewed']}",
-                reply_markup=keyboard([*rows,[('رجوع','deliveryadmin:home')]]))
+            await q.message.reply_text(
+                f"{a['email']}\n/link {a['code']}\n{'فعال' if a['enabled'] else 'متوقف'}"
+                f" | السعة {a['capacity']} | المشغول {a['occupancy']['seats']} | المحجوز {a['occupancy']['held']}"
+                f"\nوصول قديم/مكشوف يحتاج مراجعة {a['occupancy']['unreviewed']}",
+                reply_markup=keyboard([*rows,[('رجوع','deliveryadmin:accounts:0')]]))
         elif action.startswith(('logout:','free:')):
             task,key,customer=action.split(':',2);aid=expanded(key)
             if task=='logout':
                 await q.message.reply_text('هل تأكدت من خروج هذا الزبون فعلياً أو تغيير بيانات الدخول؟ هذا يحرر الحجز غير المراجع فقط، ولا يلغي اشتراكاً فعالاً أو يغير الأموال.',
                     reply_markup=keyboard([[('نعم، تأكدت من إنهاء الوصول',f'deliveryadmin:free:{key}:{customer}')],[('رجوع','deliveryadmin:account:'+key)]]));return
             await run_io(rpc,'release_access',id=aid,customer_id=int(customer))
-            await show_admin(q.message,context)
+            await show_admin_accounts(q.message)
         elif action.startswith('save:'):
             preview=context.user_data.get('delivery_admin_preview')
             if not preview or preview.get('token')!=action[5:]:raise FinanceError('المعاينة انتهت أو تغيرت؛ افتح آخر معاينة.')
@@ -556,7 +595,13 @@ async def handle_admin_callback(update,context):
             await show_card(q.message,context,await run_io(rpc,'get',id=expanded(action[5:])))
         else:raise FinanceError('خيار غير معروف.')
     except (FinanceError,ValueError,StopIteration) as exc:
-        await q.message.reply_text('⚠️ '+(str(exc) if isinstance(exc,FinanceError) else 'الخيار تغير؛ أعد فتح القائمة.'),reply_markup=keyboard([[('📄 ملف التهيئة','deliveryadmin:sql')],[('رجوع','deliveryadmin:home')]]))
+        await q.message.reply_text(
+            '⚠️ '+(str(exc) if isinstance(exc,FinanceError) else 'الخيار تغير؛ أعد فتح القائمة.'),
+            reply_markup=keyboard([
+                [('📄 ملف تهيئة التسليم','deliveryadmin:sql'), ('📄 تهيئة متابعة الدخول','deliveryadmin:loginsql')],
+                [('رجوع','deliveryadmin:home')],
+            ]),
+        )
 
 
 async def handle_admin_input(update,context):

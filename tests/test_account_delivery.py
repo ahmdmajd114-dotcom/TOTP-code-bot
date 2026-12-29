@@ -65,6 +65,44 @@ class TemplateTests(unittest.TestCase):
         finally:ad._services=old
 
 
+class DeliveryAccountsMenuTests(unittest.IsolatedAsyncioTestCase):
+    async def test_accounts_menu_and_add_prompt_do_not_load_the_account_list(self):
+        message = SimpleNamespace(reply_text=AsyncMock())
+        context = SimpleNamespace(user_data={"delivery_admin_preview": {"token": "old"}})
+        query = SimpleNamespace(from_user=SimpleNamespace(id=7), data="deliveryadmin:add",
+                                answer=AsyncMock(), message=message)
+        with patch.object(ad, "_services", SimpleNamespace(owner_id=7)), \
+                patch.object(ad, "keyboard", side_effect=lambda rows: rows), \
+                patch.object(ad, "rpc") as rpc, patch("finance_ui.suspend_finance_inputs"):
+            await ad.show_admin(message, context)
+            self.assertEqual(message.reply_text.await_args.kwargs["reply_markup"], [
+                [("عرض الحسابات الموجودة", "deliveryadmin:accounts:0")],
+                [("➕ إضافة حساب", "deliveryadmin:add")],
+            ])
+            await ad.handle_admin_callback(SimpleNamespace(callback_query=query), context)
+        rpc.assert_not_called()
+        self.assertEqual(context.user_data["delivery_admin_input"], "add")
+        self.assertNotIn("delivery_admin_preview", context.user_data)
+        self.assertIn("أرسل خمسة أسطر", message.reply_text.await_args.args[0])
+
+    async def test_existing_accounts_list_opens_the_selected_account(self):
+        account = {"id": str(uuid.uuid4()), "email": "test@example.com", "code": "test",
+                   "capacity": 4, "enabled": True, "occupancy": {"seats": 1, "held": 0, "unreviewed": 0}}
+        message = SimpleNamespace(reply_text=AsyncMock())
+        context = SimpleNamespace(user_data={})
+        query = SimpleNamespace(from_user=SimpleNamespace(id=7), data="deliveryadmin:accounts:0",
+                                answer=AsyncMock(), message=message)
+        with patch.object(ad, "_services", SimpleNamespace(owner_id=7)), \
+                patch.object(ad, "keyboard", side_effect=lambda rows: rows), \
+                patch.object(ad, "rpc", return_value={"accounts": [account]}):
+            await ad.handle_admin_callback(SimpleNamespace(callback_query=query), context)
+            _, query.data = message.reply_text.await_args.kwargs["reply_markup"][0][0]
+            await ad.handle_admin_callback(SimpleNamespace(callback_query=query), context)
+        self.assertIn("test@example.com", message.reply_text.await_args.args[0])
+        self.assertTrue(any(label == "تعديل السعة"
+                            for row in message.reply_text.await_args.kwargs["reply_markup"] for label, _ in row))
+
+
 class DeliveryFundingTests(unittest.IsolatedAsyncioTestCase):
     async def test_discounted_and_manually_accepted_payments(self):
         request_id = str(uuid.uuid4())

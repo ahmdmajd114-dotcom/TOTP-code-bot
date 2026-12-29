@@ -84,6 +84,7 @@ from financial_ledger import FinanceError, ledger, source_id, money as financial
 from finance_ui import show_finance, handle_finance_callback, handle_finance_menu, finance_worker, suspend_finance_inputs
 from account_delivery import (DeliveryServices, configure_delivery, start_link as start_managed_link,
     handle_delivery_callback, handle_admin_callback as handle_delivery_admin_callback,
+    show_admin as show_delivery_accounts_menu,
     handle_admin_input as handle_delivery_admin_input, code_permission as delivery_code_permission, delivered_password)
 from account_delivery import reminder_managed as delivery_reminder_managed
 from account_delivery import account_customers as delivery_account_customers
@@ -1173,13 +1174,14 @@ BTN_FINANCE = "💰 المالية والحسابات"
 BTN_FOLLOW_UP = "🔔 المتابعة والتذكيرات"
 BTN_CUSTOMERS = "📣 العملاء والتسويق"
 BTN_ADMIN = "⚙️ الإدارة والأتمتة"
+BTN_ACCOUNTS = "حسابات"
 PAYMENT_METHOD_INPUT_TIMEOUT = timedelta(minutes=10)
 
 MAIN_REPLY_KEYBOARD = ReplyKeyboardMarkup(
     [
         [KeyboardButton(BTN_TEACH), KeyboardButton(BTN_CATALOG)],
         [KeyboardButton(BTN_REPORTS)],
-        [KeyboardButton(BTN_FINANCE)],
+        [KeyboardButton(BTN_FINANCE), KeyboardButton(BTN_ACCOUNTS)],
         [KeyboardButton(BTN_FOLLOW_UP)],
         [KeyboardButton(BTN_CUSTOMERS)],
         [KeyboardButton(BTN_ADMIN)],
@@ -10561,11 +10563,17 @@ async def on_owner_private_message(update: Update, context: ContextTypes.DEFAULT
     يدوياً، فلو تسجيل دين، أزرار لوحة المفاتيح الثابتة، أو فلو إضافة
     حساب تفاعلي.
     """
+    message = update.message
+    if message and (message.text or "").strip() == BTN_ACCOUNTS and not message.reply_to_message:
+        await show_delivery_accounts_menu(message, context)
+        return
     if await owner_chat_actions.handle_input(update, context):
         return
+    if _teaching_session is not None and context.user_data.get('delivery_admin_input'):
+        if await handle_delivery_admin_input(update, context):
+            return
     if await handle_teaching_message(update, context):
         return
-    message = update.message
     if message and message.text:
         # من محادثة الأونر الخاصة استخدم: /addprivate <chat_id> <secret> [اسم]
         target_match = PRIVATE_ADD_TARGET_PATTERN.match(message.text.strip())
