@@ -10908,7 +10908,8 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if await owner_chat_actions.handle_start(update, context):
         return
     if (update.effective_user.id == OWNER_USER_ID and update.effective_chat
-            and update.effective_chat.type == "private" and context.args in (["codero"], [codero_manager.BALANCE_START])):
+            and update.effective_chat.type == "private" and context.args in (
+                ["codero"], [codero_manager.BALANCE_START], [codero_manager.SHARE_START])):
         await codero_manager.customer_start(update.message, context, update.effective_user.id)
         return
     if (
@@ -12684,6 +12685,7 @@ def main() -> None:
     else:
         app.job_queue.run_repeating(login_worker, interval=60, first=5)
         app.job_queue.run_repeating(finance_worker, interval=30, first=40)
+        app.job_queue.run_repeating(codero_manager.deliver_payout_notices, interval=15, first=10)
         app.job_queue.run_repeating(codero_manager.deliver_commission_notices, interval=15, first=12)
         app.job_queue.run_repeating(check_expired_subscription_reminders, interval=15 * 60, first=10)
         app.job_queue.run_repeating(check_personal_reminders, interval=60, first=15)

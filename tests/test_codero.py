@@ -36,6 +36,73 @@ class CoderoIncomeTests(unittest.TestCase):
                 apply_to_income({"kind": "sale", "sales": 8000, **extra})
 
 
+class CoderoPayoutNoticeTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        for name, value in {
+            "_services": SimpleNamespace(owner=99, support_url="https://t.me/medbox_support?profile", channel_url=""),
+            "_markup": lambda rows: rows, "_button": lambda label, action: action, "_url": lambda label, url: url,
+        }.items():
+            mock = patch.object(codero, name, value)
+            mock.start()
+            self.addCleanup(mock.stop)
+        self.request = dict(id=12, amount=6400, status="pending", member_id=42)
+
+    async def test_support_draft(self):
+        from urllib.parse import parse_qs, urlsplit
+        message = AsyncMock()
+        await codero._show_payout(message, self.request, owner=False)
+        link = urlsplit(message.reply_text.call_args.kwargs["reply_markup"][1][0])
+        self.assertEqual(link.path, "/medbox_support")
+        self.assertEqual(set(parse_qs(link.query)), {"text"})
+        draft = parse_qs(link.query)["text"][0]
+        self.assertIn("#12", draft)
+        self.assertIn("6,400", draft)
+
+    async def test_recipients_and_private_sharing(self):
+        notice = dict(self.request, payout_id=12, event="requested")
+        owner, fields = codero._payout_notice_fields(notice, "Totpc_bot")
+        self.assertEqual((owner, fields["reply_markup"]), (99, [["owner:12"]]))
+        notice["event"] = "paid"
+        member, fields = codero._payout_notice_fields(notice, "Totpc_bot")
+        self.assertEqual(member, 42)
+        self.assertIn("٦٬٤٠٠", fields["text"])
+        self.assertIn("https://t.me/Totpc_bot?start=codero_share", fields["text"])
+        message = AsyncMock()
+        with patch.object(codero, "_member", return_value={"code":"test_medbox.codero", "active":True}) as lookup:
+            await codero.customer_start(message, SimpleNamespace(args=["codero_share"]), 53)
+        lookup.assert_called_once_with(53)
+        self.assertEqual(message.reply_text.await_count, 2)
+        self.assertIn("test_medbox.codero", message.reply_text.call_args.args[0])
+
+    async def test_notify_on_committed_status_only(self):
+        for action, status, send in [("request:6400","pending",True), ("pay:12","processing",False),
+                                     ("pay:12","paid",True), ("owner:12","paid",False)]:
+            query = SimpleNamespace(message=SimpleNamespace(message_id=23), data="codero:"+action,
+                                    from_user=SimpleNamespace(id=42 if action.startswith("request") else 99))
+            with patch.object(codero, "_payout", return_value=dict(self.request,status=status)), patch.object(
+                codero, "deliver_payout_notices", new_callable=AsyncMock
+            ) as notify, patch.object(codero, "_show_payout", new_callable=AsyncMock):
+                await codero._handle_callback(query, None)
+                self.assertEqual(notify.await_count, int(send))
+                if send:
+                    notify.assert_awaited_once_with(None, 12)
+
+    async def test_notice_timeout_and_retry(self):
+        errors = SimpleNamespace(BadRequest=type("BadRequest",(Exception,),{}), Forbidden=type("Forbidden",(Exception,),{}),
+                                 RetryAfter=type("RetryAfter",(Exception,),{"retry_after":3}))
+        notice = dict(self.request, payout_id=12, event="paid")
+        for failure, status in [(TimeoutError(), "uncertain"), (errors.RetryAfter(), "pending"),
+                                (errors.Forbidden(), "failed"), (None,"sent")]:
+            bot = SimpleNamespace(username="Totpc_bot", send_message=AsyncMock(side_effect=failure,return_value=SimpleNamespace(message_id=3)))
+            with patch.dict("sys.modules", {"telegram.error": errors}), patch.object(
+                codero, "_rpc", return_value=notice
+            ), patch.object(codero, "_finish_payout_notice") as finish, patch.object(codero, "logger") as log:
+                await codero.deliver_payout_notices(SimpleNamespace(bot=bot), 12)
+                log.exception.assert_not_called()
+                self.assertEqual(finish.call_args.args, (notice, status))
+                self.assertEqual(bot.send_message.call_args.kwargs["chat_id"],42)
+
+
 class CoderoBalanceLinkTests(unittest.IsolatedAsyncioTestCase):
     async def test_balance_link_only_offers_eligible_user_a_withdrawal(self):
         for amount, pending, eligible in [(0, [], False), (4999, [], False), (5000, [], True),
@@ -202,6 +269,34 @@ class CoderoTransactions(unittest.TestCase):
     def test_campaign_is_not_publicly_writable(self):
         self.assertEqual(self.sql("select has_table_privilege('anon','codero_referrals','insert');"), 'f')
         self.assertEqual(self.sql("select has_function_privilege('authenticated','codero_claim(bigint,bigint,text)','execute');"), 'f')
+
+    def test_payout_notices_claim_once_and_skip_stale_requests(self):
+        if self.sql("select to_regclass('public.codero_payout_notices') is not null") != 't':
+            self.skipTest("Install supabase_codero_payout_notices.sql")
+        self.claim(123)
+        self.sale(123)
+        first = self.payout(10, "request", key=15)
+        self.payout(10, "cancel", first["id"])
+        claim = f"select codero_claim_payout_notice({self.owner})"
+        self.assertEqual(self.sql(claim), "")
+        pid = self.payout(10, "request", key=16)["id"]
+        self.payout(10, "request", key=16)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(self.sql, [claim, f"select codero_claim_payout_notice({self.owner},{pid})"]))
+        notice, = [json.loads(x) for x in results if x]
+        self.assertEqual((notice["event"],notice["payout_id"]), ("requested",pid))
+        self.payout(self.owner, "begin", pid)
+        self.assertEqual(self.sql(claim), "")
+        self.payout(self.owner, "pay", pid)
+        self.payout(self.owner, "pay", pid)
+        paid = json.loads(self.sql(claim))
+        self.assertEqual((paid["event"],paid["amount"],paid["member_id"]), ("paid",8000,10))
+        self.assertEqual(self.sql(claim), "")
+        self.assertEqual(self.treasury(),132000)
+        self.sql(f"update codero_payout_notices set status='pending' where owner_id={self.owner} and event='paid'")
+        self.post("reversal", "REV-PAYOUT", description="Returned", reference_id=f"EXP-CODERO-{pid}")
+        self.assertEqual(self.sql(claim), "")
+        self.assertEqual(self.balance(),8000)
 
     def test_payout_retries_and_refunds_keep_commission(self):
         self.claim(123)

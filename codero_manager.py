@@ -19,6 +19,7 @@ STATUSES = {"pending": "بانتظار المراجعة", "processing": "قيد 
             "paid": "تم التحويل", "cancelled": "ملغي", "reversed": "تم التراجع"}
 MEMBERS_PER_PAGE = 8
 BALANCE_START = "codero_balance"
+SHARE_START = "codero_share"
 
 
 @dataclass
@@ -74,8 +75,6 @@ def _commission_message(notice, link):
 @background_job
 async def deliver_commission_notices(context):
     """Send notices only for committed commissions, independent of Sheets."""
-    from telegram.error import BadRequest, Forbidden, RetryAfter
-
     for _ in range(5):
         try:
             notice = await run_io(_rpc, "claim_commission_notice")
@@ -94,26 +93,80 @@ async def deliver_commission_notices(context):
             await run_io(_finish_commission_notice, notice, "pending", next_at=retry_at.isoformat())
             logger.exception("Could not prepare Codero referral link for sale %s", notice["sale_id"])
             continue
-        try:
-            message = await context.bot.send_message(
-                chat_id=notice["member_id"],
-                **_commission_message(notice, link),
-            )
-        except RetryAfter as exc:
-            delay = exc.retry_after
-            if isinstance(delay, timedelta):
-                delay = delay.total_seconds()
-            retry_at = datetime.now(timezone.utc) + timedelta(seconds=max(1, delay))
-            await run_io(_finish_commission_notice, notice, "pending", next_at=retry_at.isoformat())
+        if not await _send_notice(context, notice, notice["member_id"], _commission_message(notice, link),
+                                  _finish_commission_notice):
             return
-        except (BadRequest, Forbidden):
-            await run_io(_finish_commission_notice, notice, "failed")
-        except Exception:
-            # A timeout may have happened after Telegram accepted the message.
-            await run_io(_finish_commission_notice, notice, "uncertain")
-            logger.warning("Codero commission message delivery is uncertain for sale %s", notice["sale_id"])
+
+
+async def _send_notice(context, notice, chat_id, fields, finish):
+    from telegram.error import BadRequest, Forbidden, RetryAfter
+
+    try:
+        message = await context.bot.send_message(chat_id=chat_id, **fields)
+    except RetryAfter as exc:
+        delay = exc.retry_after
+        if isinstance(delay, timedelta):
+            delay = delay.total_seconds()
+        retry_at = datetime.now(timezone.utc) + timedelta(seconds=max(1, delay))
+        await run_io(finish, notice, "pending", next_at=retry_at.isoformat())
+        return False
+    except (BadRequest, Forbidden):
+        await run_io(finish, notice, "failed")
+    except Exception:
+        # Telegram may have accepted it before a network timeout.
+        await run_io(finish, notice, "uncertain")
+        logger.warning("Codero message delivery uncertain for %s", notice.get("sale_id") or notice.get("payout_id"))
+    else:
+        await run_io(finish, notice, "sent", message_id=message.message_id)
+    return True
+
+
+def _finish_payout_notice(notice, status, **fields):
+    (ledger().client.table("codero_payout_notices").update({"status": status, **fields})
+     .eq("owner_id", _services.owner).eq("payout_id", notice["payout_id"]).eq("event", notice["event"])
+     .eq("status", "sending").eq("claimed_at", notice["claimed_at"]).execute())
+
+
+def _payout_notice_fields(notice, bot_username):
+    number = notice["payout_id"]
+    amount = f"{notice['amount']:,}"
+    if notice["event"] == "requested":
+        return _services.owner, {
+            "text": (f"💸 طلب سحب كوديرو جديد #{number}\nالمبلغ {amount} د.ع\n"
+                     f"المشارك {notice['member_id']}"),
+            "reply_markup": _markup([[_button("مراجعة طلب السحب", f"owner:{number}")]]),
+        }
+    if notice["event"] != "paid":
+        raise ValueError("Unknown payout event")
+    amount = amount.translate(str.maketrans("0123456789,", "٠١٢٣٤٥٦٧٨٩٬"))
+    return notice["member_id"], {
+        "text": ("تم تحويل أرباحك بنجاح ✅\n\n"
+                 f"💰 المبلغ {amount} دينار عراقي\n🧾 رقم الطلب #{number}\n💳 طريقة التحويل ماستر كارد\n\n"
+                 "شكراً لمساهمتك ويانا بحملة كوديرو 🌿\n"
+                 "استمر بمشاركة كودك حتى تحصل على أرباح أكثر.\n\n"
+                 f'<a href="https://t.me/{bot_username}?start={SHARE_START}">📨 افتح رسالة المشاركة</a>'),
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+    }
+
+
+@background_job
+async def deliver_payout_notices(context, payout_id=None):
+    # Claim immediately after a commit. The scheduled worker also covers restarts.
+    try:
+        for _ in range(1 if payout_id is not None else 5):
+            notice = await run_io(lambda: _rpc("claim_payout_notice", p_id=payout_id))
+            if not notice:
+                return
+            recipient, fields = _payout_notice_fields(notice, context.bot.username)
+            if not await _send_notice(context, notice, recipient, fields, _finish_payout_notice):
+                return
+    except Exception as exc:
+        if getattr(exc, "code", None) == "PGRST202":
+            if payout_id is not None:
+                logger.warning("Install supabase_codero_payout_notices.sql for payout messages")
         else:
-            await run_io(_finish_commission_notice, notice, "sent", message_id=message.message_id)
+            logger.exception("Could not deliver Codero payout notice")
 
 
 def _member(user_id):
@@ -271,8 +324,35 @@ async def _show_balance(message, user_id):
                              reply_markup=_markup(rows))
 
 
+async def _show_share(message, member):
+    if not member or not member["active"]:
+        await message.reply_text("كودك مو فعّال حالياً.", reply_markup=_home())
+        return
+    code = member["code"]
+    link = support_referral_url(_services.support_url, code)
+    support_username = urlsplit(_services.support_url).path.strip("/")
+    channel_link = f'\n\n<a href="{escape(_services.channel_url)}">انضم إلى قناة MedBox</a>' if _services.channel_url else ""
+    await message.reply_text(
+        "شارك الرسالة التالية أو اكتب أي رسالة تحب، المهم تضمّن رابط الإحالة أو الكود.",
+        reply_markup=_markup([[_button("رجوع", "home")]]),
+    )
+    await message.reply_text(
+        "<b>خصم بنسبة 20% على أي اشتراك دراسي من متجر Medbox Pro</b>\n"
+        "يشمل اشتراكات ChatGPT وGoodnote وتطبيق التفريغ الدراسي Scripta.\n\n"
+        "للاستفادة من الخصم اضغط على الرابط أدناه:\n"
+        f'<a href="{escape(link)}">Medbox Pro</a>\n\n'
+        f"أو أرسل الكود <code>{escape(code)}</code> إلى المعرّف التالي:\n"
+        f"@{escape(support_username)}{channel_link}",
+        parse_mode="HTML",
+        disable_web_page_preview=True,
+    )
+
+
 async def customer_start(message, context, user_id):
     payload = context.args[0] if context.args else ""
+    if payload == SHARE_START:
+        await _show_share(message, await run_io(_member, user_id))
+        return
     if payload == BALANCE_START:
         await _show_balance(message, user_id)
         return
@@ -285,10 +365,14 @@ async def customer_start(message, context, user_id):
 
 
 def support_referral_url(support_url, code):
+    return _support_draft_url(support_url, code)
+
+
+def _support_draft_url(support_url, text):
     url = urlsplit(support_url)
     params = dict(parse_qsl(url.query, keep_blank_values=True))
     params.pop("profile", None)
-    params["text"] = code
+    params["text"] = text
     return urlunsplit(url._replace(query=urlencode(params)))
 
 
@@ -351,7 +435,9 @@ async def _show_payout(message, request, *, owner):
             rows.append([_button("إلغاء طلب السحب", f"cancel:{number}")])
         if status in {"pending", "processing"}:
             title += "\nتواصل ويا الدعم وأرسل رقم الطلب ورقم بطاقة الماستر للاستلام فقط."
-            rows.append([_url("أرسل بيانات الاستلام للدعم", _services.support_url)])
+            draft = (f"السلام عليكم، عندي طلب سحب كوديرو #{number}\n"
+                     f"المبلغ {request['amount']:,} د.ع\nرقم بطاقة الماستر للاستلام ")
+            rows.append([_url("أرسل بيانات الاستلام للدعم", _support_draft_url(_services.support_url, draft))])
         rows.append([_button("كوديرو", "home")])
     await message.reply_text(title, reply_markup=_markup(rows) if rows else None)
 
@@ -423,27 +509,7 @@ async def _handle_callback(query, context):
         await show_codero_home(message, user.id)
     elif action in {"join", "share"}:
         member = await run_io(lambda: _rpc("join", p_user=user.id, p_username=user.username)) if action == "join" else await run_io(lambda: _member(user.id))
-        if not member or not member["active"]:
-            await message.reply_text("كودك مو فعّال حالياً.", reply_markup=_home())
-            return
-        code = member["code"]
-        link = support_referral_url(_services.support_url, code)
-        support_username = urlsplit(_services.support_url).path.strip("/")
-        channel_link = f'\n\n<a href="{escape(_services.channel_url)}">انضم إلى قناة MedBox</a>' if _services.channel_url else ""
-        await message.reply_text(
-            "شارك الرسالة التالية أو اكتب أي رسالة تحب، المهم تضمّن رابط الإحالة أو الكود.",
-            reply_markup=_markup([[_button("رجوع", "home")]]),
-        )
-        await message.reply_text(
-            "<b>خصم بنسبة 20% على أي اشتراك دراسي من متجر Medbox Pro</b>\n"
-            "يشمل اشتراكات ChatGPT وGoodnote وتطبيق التفريغ الدراسي Scripta.\n\n"
-            "للاستفادة من الخصم اضغط على الرابط أدناه:\n"
-            f'<a href="{escape(link)}">Medbox Pro</a>\n\n'
-            f"أو أرسل الكود <code>{escape(code)}</code> إلى المعرّف التالي:\n"
-            f"@{escape(support_username)}{channel_link}",
-            parse_mode="HTML",
-            disable_web_page_preview=True,
-        )
+        await _show_share(message, member)
     elif action in {"offer", "offers"}:
         if not await run_io(lambda: pending_code(user.id)):
             await show_codero_home(message, user.id)
@@ -480,6 +546,8 @@ async def _handle_callback(query, context):
         request = await run_io(lambda: _payout(user.id, action, int(argument) if action == "cancel" else None,
                                                            int(argument) if action == "request" else None, message.message_id))
         if request:
+            if action == "request" and request["status"] == "pending":
+                await deliver_payout_notices(context, request["id"])
             await _show_payout(message, request, owner=False)
         else:
             await message.reply_text("تعذر حجز المبلغ. راجع رصيدك وطلباتك الحالية.", reply_markup=_home())
@@ -496,6 +564,8 @@ async def _handle_callback(query, context):
             return
         request = await run_io(lambda: _payout(user.id, action, payout_id))
         if request:
+            if action == "pay" and request["status"] == "paid":
+                await deliver_payout_notices(context, request["id"])
             await _show_payout(message, request, owner=True)
 
 
