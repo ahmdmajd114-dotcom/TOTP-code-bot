@@ -18,6 +18,7 @@ SUFFIX = "_medbox.codero"
 STATUSES = {"pending": "بانتظار المراجعة", "processing": "قيد التحويل",
             "paid": "تم التحويل", "cancelled": "ملغي", "reversed": "تم التراجع"}
 MEMBERS_PER_PAGE = 8
+BALANCE_START = "codero_balance"
 
 
 @dataclass
@@ -249,8 +250,32 @@ async def show_codero_home(message, user_id):
     )
 
 
+async def _show_balance(message, user_id):
+    try:
+        balance = await run_io(lambda: _rpc("balance", p_user=user_id))
+        current = await run_io(lambda: _rows("payouts").eq("member_id", user_id)
+                               .in_("status", ["pending", "processing"]).limit(1).execute().data)
+        if balance is None or current is None:
+            raise ValueError("Missing Codero balance or payout result")
+    except Exception:
+        logger.exception("Could not load Codero balance")
+        await message.reply_text("تعذر عرض رصيدك حالياً، جرّب مرة ثانية بعد قليل.", reply_markup=_home())
+        return
+    rows = []
+    if current:
+        await _show_payout(message, current[0], owner=False)
+    elif balance >= 5000:
+        rows.append([_button("اسحب الرصيد المتاح", "withdraw")])
+    rows.append([_button("رجوع", "home")])
+    await message.reply_text(f"رصيدك المتاح {balance:,} د.ع\nأقل مبلغ للسحب ٥٬٠٠٠ د.ع.",
+                             reply_markup=_markup(rows))
+
+
 async def customer_start(message, context, user_id):
     payload = context.args[0] if context.args else ""
+    if payload == BALANCE_START:
+        await _show_balance(message, user_id)
+        return
     if payload.startswith("ref_"):
         code = payload.removeprefix("ref_") + SUFFIX
         if CODE.fullmatch(code):
@@ -345,7 +370,7 @@ async def owner_panel(update, context):
         await update.message.reply_text("تعذر فتح كوديرو. تأكد من تثبيت ملف SQL بالمشروع.")
         return
     public_bot = await context.bot.get_me()
-    text = f"كوديرو — الإدارة\nرابط زر المنشور\nhttps://t.me/{public_bot.username}?start=codero\n\nآخر المسجلين\n" + (
+    text = f"كوديرو — الإدارة\nرابط زر المنشور\nhttps://t.me/{public_bot.username}?start=codero\n\nرابط الرصيد والسحب\nhttps://t.me/{public_bot.username}?start={BALANCE_START}\n\nآخر المسجلين\n" + (
         "\n".join(f"{m['user_id']} · {m['code']}" for m in members) or "ماكو بعد")
     text += "\n\nطلبات السحب المفتوحة"
     rows = [[_button(f"#{p['id']} · {p['amount']:,} د.ع · {STATUSES[p['status']]}", f"owner:{p['id']}")] for p in payouts]
@@ -439,13 +464,7 @@ async def _handle_callback(query, context):
         await message.reply_text(regular_price, reply_markup=_markup(buttons))
         await message.reply_text(discounted_product_message(plans))
     elif action == "balance":
-        balance = await run_io(lambda: _rpc("balance", p_user=user.id))
-        current = await run_io(lambda: _rows("payouts").eq("member_id", user.id).in_("status", ["pending", "processing"]).limit(1).execute().data)
-        if current:
-            await _show_payout(message, current[0], owner=False)
-        rows = [[_button("اسحب الرصيد المتاح", "withdraw")]] if balance >= 5000 and not current else []
-        await message.reply_text(f"رصيدك المتاح {balance:,} د.ع\nأقل مبلغ للسحب ٥,٠٠٠ د.ع.",
-                                 reply_markup=_markup(rows + [[_button("رجوع", "home")]]))
+        await _show_balance(message, user.id)
     elif action == "withdraw":
         balance = await run_io(lambda: _rpc("balance", p_user=user.id))
         current = await run_io(lambda: _rows("payouts").eq("member_id", user.id).in_("status", ["pending", "processing"]).limit(1).execute().data)

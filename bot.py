@@ -10908,7 +10908,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if await owner_chat_actions.handle_start(update, context):
         return
     if (update.effective_user.id == OWNER_USER_ID and update.effective_chat
-            and update.effective_chat.type == "private" and context.args == ["codero"]):
+            and update.effective_chat.type == "private" and context.args in (["codero"], [codero_manager.BALANCE_START])):
         await codero_manager.customer_start(update.message, context, update.effective_user.id)
         return
     if (

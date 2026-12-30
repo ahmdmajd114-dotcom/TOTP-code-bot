@@ -36,6 +36,28 @@ class CoderoIncomeTests(unittest.TestCase):
                 apply_to_income({"kind": "sale", "sales": 8000, **extra})
 
 
+class CoderoBalanceLinkTests(unittest.IsolatedAsyncioTestCase):
+    async def test_balance_link_only_offers_eligible_user_a_withdrawal(self):
+        for amount, pending, eligible in [(0, [], False), (4999, [], False), (5000, [], True),
+                                          (6400, [], True), (6400, [{"id": 7}], False), (6400, None, False)]:
+            with self.subTest(amount=amount, pending=pending):
+                message = AsyncMock()
+                rows = Mock()
+                rows.eq.return_value.in_.return_value.limit.return_value.execute.return_value.data = pending
+                with patch.object(codero, "_rpc", return_value=amount) as rpc, patch.object(
+                    codero, "_rows", return_value=rows
+                ), patch.object(codero, "_show_payout", new_callable=AsyncMock) as payout, patch.object(
+                    codero, "_button", side_effect=lambda label, action: action
+                ), patch.object(codero, "_markup", side_effect=lambda buttons: buttons), patch.object(codero, "logger"):
+                    await codero.customer_start(message, SimpleNamespace(args=["codero_balance"]), 42)
+                rpc.assert_called_once_with("balance", p_user=42)
+                rows.eq.assert_called_once_with("member_id", 42)
+                self.assertEqual(payout.await_count, int(bool(pending)))
+                sent = message.reply_text.call_args
+                self.assertEqual(["withdraw"] in sent.kwargs["reply_markup"], eligible)
+                self.assertIn("تعذر" if pending is None else f"{amount:,} د.ع", sent.args[0])
+
+
 class CoderoMemberListTests(unittest.IsolatedAsyncioTestCase):
     async def test_owner_list_uses_member_balance_and_does_not_show_extra_page_row(self):
         members = [{"user_id": i, "code": f"u{i}_medbox.codero", "active": True} for i in range(9)]
