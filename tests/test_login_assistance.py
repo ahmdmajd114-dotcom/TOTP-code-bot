@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 import login_assistance as la
-from photo_intent import PhotoIntent, is_confident_code_verification
+from photo_intent import PhotoIntent, parse_photo_intent, is_confident_code_verification
 
 
 class RulesTests(unittest.TestCase):
@@ -133,6 +133,16 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
         await self.send('دخلت')
         self.assertEqual(self.context.bot.send_message.await_count, 3)
 
+    async def test_resent_inbox_photos_are_silent_until_step_expires(self):
+        photo = PhotoIntent('email_code', .99)
+        for _ in range(3):
+            self.assertIs(await self.send(photo=photo), True)
+        self.context.bot.send_message.assert_awaited_once_with(
+            chat_id=1, business_connection_id='business', text=la.EMAIL)
+        self.db.rows[0]['updated_at'] = (la.datetime.now(la.timezone.utc) - la.timedelta(hours=25)).isoformat()
+        await self.send(photo=photo)
+        self.assertEqual(self.context.bot.send_message.await_count, 2)
+
     async def test_delivered_password_after_email_guidance_and_password_error(self):
         self.accounts = [{'id': 'a'}]
         self.db.rows.append(dict(id='session', owner_id=99, chat_id=1, account_id='a',
@@ -143,6 +153,9 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
         await self.send(photo=PhotoIntent('email_code', .99))
         self.assertEqual([call.kwargs['text'] for call in self.context.bot.send_message.await_args_list],
                          [la.EMAIL, 'sample-password'])
+        await self.send(photo=PhotoIntent('email_code', .98))
+        self.assertEqual(self.context.bot.send_message.await_count, 2)
+        self.assertEqual(password.call_count, 1)
         await self.send(photo=PhotoIntent('password_error', .99))
         self.assertEqual(self.context.bot.send_message.await_args.kwargs, dict(
             chat_id=1, business_connection_id='business', text='sample-password', protect_content=True))
@@ -178,6 +191,26 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
         await self.send('تطبيق المصادقة')
         self.assertTrue(await self.send(photo=PhotoIntent('authenticator_code', .4)))
         self.assertTrue(await self.send('الكود'))
+        self.context.bot.send_message.assert_not_awaited()
+
+    async def test_workspace_picker_only_sends_guidance_once(self):
+        photo = parse_photo_intent('{"intent":"workspace_picker","confidence":0.98}')
+        la._services.password_for_delivery = Mock()
+        for _ in range(2):
+            self.assertIs(await la.handle_login(self.context, self.bm, photo=photo), True)
+        self.context.bot.send_message.assert_awaited_once_with(
+            chat_id=1, business_connection_id='business', text='اختار مساحة العمل')
+        la._services.password_for_delivery.assert_not_called()
+        self.assertEqual(self.db.rows[0]['stage'], 'review')
+
+    async def test_workspace_requires_confidence_active_subscription_and_link(self):
+        photo = PhotoIntent('workspace_picker', .99)
+        await self.send(photo=PhotoIntent('workspace_picker', .81))
+        la._services.eligible = lambda chat: False
+        await self.send(photo=photo)
+        la._services.eligible = lambda chat: True
+        self.accounts = []
+        await self.send(photo=photo)
         self.context.bot.send_message.assert_not_awaited()
 
     async def test_account_chooser_and_bare_code_followup_are_silent(self):

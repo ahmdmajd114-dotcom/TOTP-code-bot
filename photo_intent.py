@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 ALLOWED_PHOTO_INTENTS = {"code_verification", "payment_receipt", "other", "email_code",
                          "authenticator_code", "passkey", "create_passkey", "password_entry",
-                         "password_error", "login_unknown", "login_entry"}
+                         "password_error", "login_unknown", "login_entry", "workspace_picker"}
 
 
 @dataclass(frozen=True)
@@ -52,11 +52,15 @@ CUSTOMER_PHOTO_INTENT_PROMPT = (
     "create_passkey عند اقتراح إنشاء أو حفظ مفتاح مرور جديد؛ "
     "password_error فقط إذا ظهر خطأ صريح بالبريد أو كلمة المرور على شاشة إدخال كلمة المرور؛ "
     "password_entry عند حقل كلمة المرور بدون خطأ؛ login_unknown عند شاشة دخول/تحقق غير واضحة. "
+    "workspace_picker عند شاشة ChatGPT اختر مساحة عمل أو Choose a workspace أو Select a workspace "
+    "وتظهر مساحة فريق أو مؤسسة مثل medbox’s Workspace بعلامة حقيبة بجانب مساحة العمل الشخصية Personal. "
+    "يشمل صورة شاشة مصورة بالكاميرا، مهما كان ترتيب الخيارات. له الأولوية على login_entry بوجود زر تخطي. "
+    "لا تستخدمه لاختيار حساب أو إعدادات أو عند ظهور مساحة شخصية فقط أو عدة فرق غير واضحة. "
     "login_entry لشاشة الترحيب أو اختيار حساب محفوظ أو Log in or sign up أو Continue with Apple أو Skip "
     "إذا لم تظهر مطالبة فعلية برمز. لا تستنتج مطالبة برمز من التعليق على الصورة أو من زر تسجيل الدخول. "
     "وجود Continue with password تحت شاشة البريد لا يجعلها authenticator_code. "
     "payment_receipt لوصل دفع/تحويل مع مبلغ أو نجاح. غير ذلك other. "
     "وجود ستة أرقام وحده لا يحدد نوع الكود. أخرج JSON فقط: "
-    '{"intent":"email_code|authenticator_code|passkey|create_passkey|password_entry|password_error|login_unknown|login_entry|payment_receipt|other",'
+    '{"intent":"email_code|authenticator_code|passkey|create_passkey|password_entry|password_error|login_unknown|login_entry|workspace_picker|payment_receipt|other",'
     '"confidence":0.0,"description":"وصف عربي قصير دون نسخ كلمات مرور أو رموز"}'
 )

@@ -25,10 +25,11 @@ PASSKEY = (f'إذا ظهرت نافذة مفتاح المرور، اختَر «{
 CREATE_PASSKEY = 'إذا هذا اقتراح لإنشاء مفتاح مرور جديد، اختَر «ليس الآن» أو «تخطي» إذا موجود. إذا ماكو، دزلي صورة الشاشة.'
 CLARIFY = 'هسه يطلب رمز الإيميل، لو رمز تطبيق المصادقة؟ إذا تحب دزلي صورة الشاشة.'
 SCREENSHOT = 'دزلي صورة الشاشة اللي واقف عليها هسه حتى أوضحلك الخطوة المناسبة.'
+WORKSPACE = 'اختار مساحة العمل'
 DONE = 'تمام، هنيئاً إلك 🌷'
 LOGIN_PHOTOS = {'email_code', 'authenticator_code', 'passkey', 'create_passkey',
-                'password_entry', 'password_error', 'login_unknown', 'login_entry', 'code_verification'}
-SILENT_LOGIN_PHOTOS = LOGIN_PHOTOS - {'email_code', 'authenticator_code', 'password_error'}
+                'password_entry', 'password_error', 'login_unknown', 'login_entry', 'workspace_picker', 'code_verification'}
+SILENT_LOGIN_PHOTOS = LOGIN_PHOTOS - {'email_code', 'authenticator_code', 'password_error', 'workspace_picker'}
 _services = None
 login_reply_authorized = ContextVar('confirmed_login_reply', default=False)
 
@@ -90,6 +91,8 @@ class Decision:
 
 
 def decide(signal, stage=None):
+    if signal == 'workspace_picker':
+        return Decision(WORKSPACE, 'review')
     if signal == 'authenticator_code':
         return Decision(stage='authenticator', code=True)
     if signal == 'email_code':
@@ -242,6 +245,11 @@ async def handle_login(context, bm, *, text=None, photo=None, code_request=False
         account_id = str(selected['id'])
         row = await run_io(load, bm.chat.id, account_id)
         stage = recent_stage(row)
+        # A resend has a new Telegram message ID. Keep the original email
+        # step and its expiry instead of asking for another screenshot.
+        if (photo and signal == 'email_code' and stage == 'email'
+                and row.get('business_id') == bm.business_connection_id):
+            return True
         if stage == 'clarify' and not photo:
             answer = normalize(text).rstrip(' .!،؟')
             if answer in {'ايميل', 'الايميل', 'بريد', 'البريد', 'email'}:
