@@ -12712,7 +12712,7 @@ def main() -> None:
             products=get_catalog_products, plans=get_catalog_plans,
             paused=get_auto_reply_paused, quiet=seconds_until_customer_replies_allowed,
             classify_faq=keyword_match_categories, greeting_only=is_greeting_only_message,
-            faq_reply=get_reply_for_category, client=supabase,
+            faq_reply=get_reply_for_category, reply_sequence=human_like_reply_sequence, client=supabase,
         )
         app.add_handler(BusinessConnectionHandler(_scripta_support.on_connection))
         app.add_handler(CallbackQueryHandler(

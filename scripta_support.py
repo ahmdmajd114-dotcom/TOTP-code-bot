@@ -37,11 +37,13 @@ class ScriptaSupport:
     classify_faq: Callable
     greeting_only: Callable
     faq_reply: Callable
+    reply_sequence: Callable
     client: object = None
 
     def __post_init__(self):
         self.connections = {}
         self.greetings = {}
+        self.pending_replies = {}
         self.support_connection_id = None
 
     @property
@@ -215,9 +217,7 @@ class ScriptaSupport:
             if not offer:
                 raise FinanceError("ماكو باقات ظاهرة للزبائن حالياً. راجع كتالوج سكربتا.")
             connection_id = await self._active_support_connection(context.bot)
-            pending = self.greetings.pop((connection_id, customer_id), None)
-            if pending:
-                pending.schedule_removal()
+            self._cancel_reply((connection_id, customer_id))
             await context.bot.send_message(
                 business_connection_id=connection_id, chat_id=customer_id, **telegram_offer_text(offer),
             )
@@ -285,14 +285,34 @@ class ScriptaSupport:
         plans = await run_io(self.plans, str(product["id"]))
         return format_customer_catalog_reply(product, plans)
 
-    async def _send_greeting(self, context):
-        key, reply = context.job.data
-        if self.greetings.get(key) is not context.job:
-            return
-        del self.greetings[key]
+    def _cancel_reply(self, key):
+        self.pending_replies.pop(key, None)
+        greeting = self.greetings.pop(key, None)
+        if greeting:
+            greeting.schedule_removal()
+
+    async def _send_auto_reply(self, context):
+        key, message_id, fields = context.job.data
         connection_id, customer_id = key
-        if self.connections.get(connection_id) == "scripta" and await self._can_auto_reply():
-            await context.bot.send_message(business_connection_id=connection_id, chat_id=customer_id, text=reply)
+        if self.pending_replies.get(key) is not context.job:
+            return
+        self.greetings.pop(key, None)
+
+        async def still_current():
+            return (await self._can_auto_reply() and self.connections.get(connection_id) == "scripta"
+                    and self.pending_replies.get(key) is context.job)
+
+        try:
+            if not await still_current():
+                return
+            await self.reply_sequence(context, customer_id, connection_id, message_id)
+            if await still_current():
+                await context.bot.send_message(
+                    business_connection_id=connection_id, chat_id=customer_id, **fields,
+                )
+        finally:
+            if self.pending_replies.get(key) is context.job:
+                self.pending_replies.pop(key)
 
     async def handle_message(self, update, context, message):
         sender = message.from_user
@@ -302,9 +322,7 @@ class ScriptaSupport:
         if sender.id not in {self.support_id, customer_id}:
             return
         text = (message.text or "").strip()
-        old_job = self.greetings.pop(key, None)
-        if old_job:
-            old_job.schedule_removal()
+        self._cancel_reply(key)
         if sender.id == self.support_id:
             if update.edited_business_message is None:
                 await self._owner_shortcut(context, message, text)
@@ -313,23 +331,27 @@ class ScriptaSupport:
             return
         categories, greeting = self._faq(text)
         price_request = is_direct_scripta_inquiry(text) or PRICE_REQUEST.fullmatch(normalize_arabic_text(text))
-        if not (price_request or greeting or "شكر" in categories) or not await self._can_auto_reply():
+        if context.job_queue is None or not (price_request or greeting or "شكر" in categories):
             return
+        if not await self._can_auto_reply():
+            return
+        delay = 0
         if price_request:
             offer = await self.customer_offer()
             if not offer:
                 return
-            reply = f"{greeting}\n\n{offer}" if greeting else offer
-            await context.bot.send_message(
-                business_connection_id=connection_id, chat_id=customer_id, **telegram_offer_text(reply),
-            )
+            fields = telegram_offer_text(f"{greeting}\n\n{offer}" if greeting else offer)
         elif greeting and self.greeting_only(text):
-            if context.job_queue is not None:
-                self.greetings[key] = context.job_queue.run_once(self._send_greeting, 60, data=(key, greeting))
+            delay = 60
+            fields = {"text": greeting}
         elif "شكر" in categories:
-            await context.bot.send_message(
-                business_connection_id=connection_id, chat_id=customer_id, text=self.faq_reply("شكر"),
-            )
+            fields = {"text": self.faq_reply("شكر")}
+        else:
+            return
+        job = context.job_queue.run_once(self._send_auto_reply, delay, data=(key, message.message_id, fields))
+        self.pending_replies[key] = job
+        if delay:
+            self.greetings[key] = job
 
     def _faq(self, text):
         categories = self.classify_faq(text)

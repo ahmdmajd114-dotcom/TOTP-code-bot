@@ -9,7 +9,7 @@ from scripta_support import ScriptaSupport
 class ScriptaSupportTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.support = ScriptaSupport(
-            owner_id=7, support_id=8,
+            owner_id=7, support_id=8, reply_sequence=AsyncMock(),
             products=lambda: [{"name": "Scripta", "id": "script", "is_active": True}],
             plans=lambda product_id: [{"is_active": True}],
             paused=lambda: False, quiet=lambda: False,
@@ -44,16 +44,65 @@ class ScriptaSupportTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await self.support.role(self.bot, "scripta"))
         self.assertEqual(self.bot.get_business_connection.await_count, 3)
 
+    async def run_reply(self, text="شكرا"):
+        self.support.connections["scripta"] = "scripta"
+        await self.support.handle_message(self.update, self.context, self.message(text))
+        self.bot.send_message.assert_not_awaited()
+        scheduled = self.context.job_queue.run_once.call_args
+        self.context.job = self.job
+        self.job.data = scheduled.kwargs["data"]
+        await scheduled.args[0](self.context)
+
+    async def test_thanks_uses_medbox_sequence_before_reply(self):
+        async def sequence(*args):
+            self.bot.send_message.assert_not_awaited()
+        self.support.reply_sequence.side_effect = sequence
+        await self.run_reply()
+        self.support.reply_sequence.assert_awaited_once_with(self.context, 1234, "scripta", 15)
+        self.bot.send_message.assert_awaited_once_with(
+            business_connection_id="scripta", chat_id=1234, text="تدللون، بالخدمة")
+        self.assertFalse(self.support.pending_replies)
+
+    async def test_manual_reply_cancels_thanks_during_typing(self):
+        async def sequence(*args):
+            await self.support.handle_message(self.update, self.context, self.message("العفو", sender=8))
+        self.support.reply_sequence.side_effect = sequence
+        await self.run_reply()
+        self.bot.send_message.assert_not_awaited()
+
+    async def test_pause_during_thanks_suppresses_reply(self):
+        self.support.paused = Mock(side_effect=[False, False, True])
+        await self.run_reply()
+        self.bot.send_message.assert_not_awaited()
+
     async def test_price_cancels_pending_greeting_and_replies_using_scripta_connection(self):
         await self.support.handle_message(self.update, self.context, self.message("السلام عليكم"))
         self.context.job_queue.run_once.assert_called_once()
         self.assertEqual(self.context.job_queue.run_once.call_args.args[1], 60)
-        await self.support.handle_message(self.update, self.context, self.message("الأسعار"))
+        await self.run_reply("الأسعار")
+        self.support.reply_sequence.assert_awaited_once_with(self.context, 1234, "scripta", 15)
         self.job.schedule_removal.assert_called_once()
         self.bot.send_message.assert_awaited_once()
         sent = self.bot.send_message.await_args.kwargs
         self.assertEqual((sent["business_connection_id"], sent["chat_id"]), ("scripta", 1234))
         self.assertIn("Go", sent["text"])
+
+    async def test_greeting_waits_one_minute_then_uses_typing_sequence(self):
+        await self.run_reply("السلام عليكم")
+        self.assertEqual(self.context.job_queue.run_once.call_args.args[1], 60)
+        self.support.reply_sequence.assert_awaited_once_with(self.context, 1234, "scripta", 15)
+        self.bot.send_message.assert_awaited_once_with(
+            business_connection_id="scripta", chat_id=1234, text="وعليكم السلام")
+
+    async def test_combined_offer_uses_one_sequence_and_keeps_formatting(self):
+        await self.run_reply("السلام عليكم باقات سكربتا")
+        self.assertEqual(self.context.job_queue.run_once.call_args.args[1], 0)
+        self.support.reply_sequence.assert_awaited_once()
+        self.bot.send_message.assert_awaited_once()
+        fields = self.bot.send_message.await_args.kwargs
+        self.assertEqual(fields["parse_mode"], "HTML")
+        self.assertTrue(fields["text"].startswith("وعليكم السلام"))
+        self.assertIn("Standard", fields["text"])
 
     async def test_support_messages_and_customer_finance_commands_do_not_open_review(self):
         with patch("scripta_support.start_income", new_callable=AsyncMock) as income:
@@ -118,6 +167,8 @@ class ScriptaSupportTests(unittest.IsolatedAsyncioTestCase):
         sent = self.bot.send_message.await_args.kwargs
         self.assertEqual((sent["chat_id"], sent["business_connection_id"], sent["parse_mode"]), (1234, "scripta", "HTML"))
         self.assertIn("Standard", sent["text"])
+        self.support.reply_sequence.assert_not_awaited()
+        self.context.job_queue.run_once.assert_not_called()
         card.reply_text.assert_awaited_once()
 
     async def test_reply_to_card_cannot_send_using_another_business_account(self):
